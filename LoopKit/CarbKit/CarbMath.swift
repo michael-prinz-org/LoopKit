@@ -482,7 +482,8 @@ extension Collection {
         defaultAbsorptionTime: TimeInterval = CarbMath.defaultAbsorptionTime,
         absorptionModel: CarbAbsorptionComputable = PiecewiseLinearAbsorption(),
         delay: TimeInterval = CarbMath.defaultEffectDelay,
-        delta: TimeInterval = GlucoseMath.defaultDelta
+        delta: TimeInterval = GlucoseMath.defaultDelta,
+        insulinSensitivityAfter futureSensitivity: (date: Date, quantity: HKQuantity)? = nil
     ) -> [GlucoseEffect] where Element == CarbStatus<T> {
         guard let (startDate, endDate) = simulationDateRange(from: start, to: end, defaultAbsorptionTime: defaultAbsorptionTime, delay: delay, delta: delta) else {
             return []
@@ -492,20 +493,32 @@ extension Collection {
         var values = [GlucoseEffect]()
         let mgdL = HKUnit.milligramsPerDeciliter
 
+        let absorbed = { (entry: CarbStatus<T>, time: Date) -> Double in
+            entry.dynamicAbsorbedCarbs(
+                at: time,
+                absorptionTime: entry.absorptionTime ?? defaultAbsorptionTime,
+                delay: delay,
+                delta: delta,
+                absorptionModel: absorptionModel
+            )
+        }
+        let absorbedAtFutureStart = futureSensitivity.map { future in self.map { absorbed($0, future.date) } }
+
         repeat {
-            let value = reduce(0.0) { (value, entry) -> Double in
+            let value = enumerated().reduce(0.0) { (value, indexedEntry) -> Double in
+                let (index, entry) = indexedEntry
                 guard let isf = insulinSensitivities.closestPrior(to: entry.startDate), let cr = carbRatios.closestPrior(to: entry.startDate) else {
                     preconditionFailure("Insulin Sensitivities and Carb Ratios must cover all CarbStatus start dates")
                 }
                 let csf = isf.value.doubleValue(for: mgdL) / cr.value
+                let absorbedCarbs = absorbed(entry, date)
 
-                return value + csf * entry.dynamicAbsorbedCarbs(
-                    at: date,
-                    absorptionTime: entry.absorptionTime ?? defaultAbsorptionTime,
-                    delay: delay,
-                    delta: delta,
-                    absorptionModel: absorptionModel
-                )
+                guard let future = futureSensitivity, let atFutureStart = absorbedAtFutureStart, date > future.date else {
+                    return value + csf * absorbedCarbs
+                }
+                // Carbs absorbing after `future.date` raise glucose by the sensitivity of that moment.
+                let futureCSF = future.quantity.doubleValue(for: mgdL) / cr.value
+                return value + csf * atFutureStart[index] + futureCSF * (absorbedCarbs - atFutureStart[index])
             }
 
             values.append(GlucoseEffect(startDate: date, quantity: HKQuantity(unit: mgdL, doubleValue: value)))

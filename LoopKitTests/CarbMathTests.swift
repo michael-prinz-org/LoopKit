@@ -221,6 +221,54 @@ class CarbMathTests: XCTestCase {
             XCTAssertEqual(expected.quantity.doubleValue(for: .milligramsPerDeciliter), calculated.quantity.doubleValue(for: .milligramsPerDeciliter), accuracy: Double(Float.ulpOfOne))
         }
     }
+
+    func testDynamicGlucoseEffectUsesSensitivityAfterDateForLaterAbsorption() {
+        let inputICE = loadICEInputFixture("ice_35_min_input")
+        let carbEntry = loadCarbEntryFixture()[2]
+        let (carbRatios, insulinSensitivities) = loadSchedules()
+        let carbRatio = carbRatios.between(start: carbEntry.startDate, end: carbEntry.startDate)
+        let insulinSensitivity = insulinSensitivities.quantitiesBetween(start: carbEntry.startDate, end: carbEntry.startDate)
+        let statuses = [carbEntry].map(
+            to: inputICE,
+            carbRatio: carbRatio,
+            insulinSensitivity: insulinSensitivity,
+            absorptionTimeOverrun: 2,
+            defaultAbsorptionTime: TimeInterval(hours: 2),
+            delay: 0,
+            initialAbsorptionTimeOverrun: 2,
+            absorptionModel: LinearAbsorption(),
+            adaptiveAbsorptionRateEnabled: false,
+            adaptiveRateStandbyIntervalFraction: 0.2
+        )
+        let effects = { (after: (date: Date, quantity: HKQuantity)?) in
+            statuses.dynamicGlucoseEffects(
+                from: inputICE[0].startDate,
+                to: inputICE[0].startDate.addingTimeInterval(TimeInterval(hours: 6)),
+                carbRatios: carbRatio,
+                insulinSensitivities: insulinSensitivity,
+                defaultAbsorptionTime: TimeInterval(hours: 2),
+                absorptionModel: LinearAbsorption(),
+                delay: 0,
+                insulinSensitivityAfter: after
+            )
+        }
+        let mgdL = HKUnit.milligramsPerDeciliter
+        let entrySensitivity = insulinSensitivity[0].value.doubleValue(for: mgdL)
+        let base = effects(nil)
+        let splitIndex = 24
+        let split = base[splitIndex]
+        let doubled = effects((split.startDate, HKQuantity(unit: mgdL, doubleValue: 2 * entrySensitivity)))
+
+        XCTAssertEqual(base.count, doubled.count)
+        XCTAssertGreaterThan(base.last!.quantity.doubleValue(for: mgdL), split.quantity.doubleValue(for: mgdL))
+        for (index, (expected, calculated)) in zip(base, doubled).enumerated() {
+            XCTAssertEqual(expected.startDate, calculated.startDate)
+            let value = expected.quantity.doubleValue(for: mgdL)
+            let splitValue = split.quantity.doubleValue(for: mgdL)
+            let expectedValue = index <= splitIndex ? value : splitValue + 2 * (value - splitValue)
+            XCTAssertEqual(calculated.quantity.doubleValue(for: mgdL), expectedValue, accuracy: 1e-9)
+        }
+    }
     
     func testDynamicAbsorptionNoneObserved() {
         let inputICE = loadICEInputFixture("ice_35_min_input")

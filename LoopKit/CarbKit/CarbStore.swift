@@ -162,6 +162,17 @@ public final class CarbStore {
     }
     private let lockedInsulinSensitivityAtEntryStart = Locked<((Date) -> HKQuantity?)?>(nil)
 
+    /// Insulin sensitivity for all carbs absorbing after `date`, e.g. Dynamic ISF at the current glucose; nil keeps each entry's.
+    public var insulinSensitivityForFutureAbsorption: (date: Date, quantity: HKQuantity)? {
+        get {
+            return lockedInsulinSensitivityForFutureAbsorption.value
+        }
+        set {
+            lockedInsulinSensitivityForFutureAbsorption.value = newValue
+        }
+    }
+    private let lockedInsulinSensitivityForFutureAbsorption = Locked<(date: Date, quantity: HKQuantity)?>(nil)
+
     /// Insulin sensitivities covering `entryDates`: one value per entry start date, or the schedule between `start` and `end`.
     private func insulinSensitivityTimeline(start: Date, end: Date, entryDates: [Date], usingScheduledInsulinSensitivity: Bool, insulinSensitivityAtEntryStart sensitivityOverride: ((Date) -> HKQuantity?)? = nil) -> [AbsoluteScheduleValue<HKQuantity>]? {
         guard let scheduled = insulinSensitivityScheduleApplyingOverrideHistory?.quantitiesBetween(start: start, end: end) else {
@@ -1228,20 +1239,22 @@ extension CarbStore {
         endingAt end: Date? = nil,
         effectVelocities: [GlucoseEffectVelocity]
     ) throws -> [GlucoseEffect] {
-        try glucoseEffects(of: samples, startingAt: start, endingAt: end, effectVelocities: effectVelocities, usingScheduledInsulinSensitivity: false, insulinSensitivityAtEntryStart: nil)
+        try glucoseEffects(of: samples, startingAt: start, endingAt: end, effectVelocities: effectVelocities, usingScheduledInsulinSensitivity: false, insulinSensitivityAtEntryStart: nil, insulinSensitivityForFutureAbsorption: nil)
     }
 
     /// Like `glucoseEffects(of:startingAt:endingAt:effectVelocities:)`.
     /// - Parameters:
-    ///   - usingScheduledInsulinSensitivity: Ignores `insulinSensitivityAtEntryStart`
+    ///   - usingScheduledInsulinSensitivity: Ignores `insulinSensitivityAtEntryStart` and `insulinSensitivityForFutureAbsorption`
     ///   - sensitivityOverride: Replaces `insulinSensitivityAtEntryStart` for this call, e.g. to preview Dynamic ISF
+    ///   - futureSensitivityOverride: Replaces `insulinSensitivityForFutureAbsorption` for this call
     public func glucoseEffects<Sample: CarbEntry>(
         of samples: [Sample],
         startingAt start: Date,
         endingAt end: Date?,
         effectVelocities: [GlucoseEffectVelocity],
         usingScheduledInsulinSensitivity: Bool,
-        insulinSensitivityAtEntryStart sensitivityOverride: ((Date) -> HKQuantity?)?
+        insulinSensitivityAtEntryStart sensitivityOverride: ((Date) -> HKQuantity?)?,
+        insulinSensitivityForFutureAbsorption futureSensitivityOverride: (date: Date, quantity: HKQuantity)?
     ) throws -> [GlucoseEffect] {
 
         guard samples.count > 0 else {
@@ -1277,7 +1290,8 @@ extension CarbStore {
             defaultAbsorptionTime: defaultAbsorptionTimes.medium,
             absorptionModel: settings.absorptionModel,
             delay: delay,
-            delta: delta
+            delta: delta,
+            insulinSensitivityAfter: usingScheduledInsulinSensitivity ? nil : futureSensitivityOverride ?? insulinSensitivityForFutureAbsorption
         )
     }
 
