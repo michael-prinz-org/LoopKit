@@ -61,10 +61,6 @@ public class PredictedGlucoseChart: GlucoseChart, ChartProviding {
 
     public private(set) var endDate: Date?
 
-    /// When set, the generated chart's y-axis covers only the glucose and predicted glucose in this range, such as the part
-    /// of a scrolling chart in view. Points outside it may fall beyond the y-axis.
-    public var yAxisDateRange: ClosedRange<Date>?
-
     private var predictedGlucoseSoftBounds: PredictedGlucoseBounds?
     
     private let yAxisStepSizeMGDLOverride: Double?
@@ -130,7 +126,7 @@ extension PredictedGlucoseChart {
             }
         }
         
-        let yAxisValues = determineYAxisValues(axisLabelSettings: axisLabelSettings, dateRange: yAxisDateRange)
+        let yAxisValues = determineYAxisValues(axisLabelSettings: axisLabelSettings)
         let yAxisModel = ChartAxisModel(axisValues: yAxisValues, lineColor: colors.axisLine, labelSpaceReservationMode: .fixed(labelsWidthY))
 
         let coordsSpace = ChartCoordsSpaceLeftBottomSingleAxis(chartSettings: chartSettings, chartFrame: frame, xModel: xAxisModel, yModel: yAxisModel)
@@ -229,16 +225,9 @@ extension PredictedGlucoseChart {
         )
     }
     
-    /// - Parameter dateRange: When set, only the glucose and predicted glucose in this range count towards the y-axis.
-    private func determineYAxisValues(axisLabelSettings: ChartLabelSettings? = nil, dateRange: ClosedRange<Date>? = nil) -> [ChartAxisValue] {
-        let inDateRange = { (point: ChartPoint) -> Bool in
-            guard let dateRange, let date = (point.x as? ChartAxisValueDate)?.date else {
-                return true
-            }
-            return dateRange.contains(date)
-        }
+    private func determineYAxisValues(axisLabelSettings: ChartLabelSettings? = nil) -> [ChartAxisValue] {
         let points = [
-            glucosePoints.filter(inDateRange), predictedGlucosePoints.filter(inDateRange),
+            glucosePoints, predictedGlucosePoints,
             preMealOverrideDurationPoints, targetOverrideDurationPoints,
             targetGlucosePoints.flatMap { $0.points },
             glucoseDisplayRangePoints
