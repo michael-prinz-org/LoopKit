@@ -138,6 +138,27 @@ class PredictedGlucoseChartTests: XCTestCase {
         XCTAssertEqual(predictedGlucosePoints[5].y.scalar, 600)
         XCTAssertEqual(predictedGlucosePoints[6].y.scalar, 600)
     }
+
+    func testPointColorIsTintWithoutGlucoseColor() {
+        let chart = PredictedGlucoseChart()
+        chart.setGlucoseValues([GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 300), startDate: Date())])
+
+        XCTAssertEqual(chart.pointColor(glucoseTint: .systemTeal)(chart.glucosePoints[0]), .systemTeal)
+    }
+
+    func testPointColorFollowsGlucoseColorOfTheValue() {
+        let chart = PredictedGlucoseChart()
+        chart.glucoseUnit = .millimolesPerLiter
+        chart.glucoseColor = { $0.doubleValue(for: .milligramsPerDeciliter) > 180 ? .systemOrange : .systemGreen }
+        chart.setGlucoseValues([
+            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 120), startDate: Date()),
+            GlucoseValueTestable(quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 250), startDate: Date())
+        ])
+
+        let pointColor = chart.pointColor(glucoseTint: .systemTeal)
+        XCTAssertEqual(pointColor(chart.glucosePoints[0]), .systemGreen)
+        XCTAssertEqual(pointColor(chart.glucosePoints[1]), .systemOrange)
+    }
 }
 
 struct GlucoseValueTestable: GlucoseValue {

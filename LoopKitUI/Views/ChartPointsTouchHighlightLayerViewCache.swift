@@ -36,7 +36,8 @@ final class ChartPointsTouchHighlightLayerViewCache {
 
     private(set) var highlightLayer: ChartPointsTouchHighlightLayer<ChartPoint, UIView>!
 
-    init(xAxisLayer: ChartAxisLayer, yAxisLayer: ChartAxisLayer, axisLabelSettings: ChartLabelSettings, chartPoints: [ChartPoint], tintColor: UIColor, gestureRecognizer: UIGestureRecognizer? = nil, onCompleteHighlight: (() -> Void)? = nil) {
+    /// `pointColor` colours the highlight after the touched point; without it the highlight uses `tintColor`.
+    init(xAxisLayer: ChartAxisLayer, yAxisLayer: ChartAxisLayer, axisLabelSettings: ChartLabelSettings, chartPoints: [ChartPoint], tintColor: UIColor, pointColor: ((ChartPoint) -> UIColor)? = nil, gestureRecognizer: UIGestureRecognizer? = nil, onCompleteHighlight: (() -> Void)? = nil) {
 
         self.axisLabelSettings = axisLabelSettings
 
@@ -74,10 +75,13 @@ final class ChartPointsTouchHighlightLayerViewCache {
                     containerView.addSubview(xAxisOverlayView)
                 }
 
+                let highlightColor = pointColor?(chartPointModel.chartPoint) ?? tintColor
+
                 let point = strongSelf.point
                 point.center = chartPointModel.screenLoc
+                point.fillColor = highlightColor.withAlphaComponent(0.5)
+                point.setNeedsDisplay()
                 if point.superview == nil {
-                    point.fillColor = tintColor.withAlphaComponent(0.5)
                     containerView.addSubview(point)
                 }
 
@@ -85,6 +89,7 @@ final class ChartPointsTouchHighlightLayerViewCache {
                     let label = strongSelf.labelY
 
                     label.text = text
+                    label.textColor = highlightColor
                     label.sizeToFit()
                     label.center.y = containerView.frame.minY - 21
                     label.center.x = chartPointModel.screenLoc.x
@@ -92,8 +97,6 @@ final class ChartPointsTouchHighlightLayerViewCache {
                     label.frame.origin.makeIntegralInPlaceWithDisplayScale(chart.view.traitCollection.displayScale)
 
                     if label.superview == nil {
-                        label.textColor = tintColor
-
                         containerView.addSubview(label)
                     }
                 }

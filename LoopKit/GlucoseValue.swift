@@ -89,3 +89,41 @@ extension PredictedGlucoseValue: Codable {
 }
 
 extension HKQuantitySample: GlucoseValue { }
+
+
+/// A stretch of a glucose line drawn in one style: at least two values, joined in order.
+public struct GlucoseLineRun<Element, Style> {
+    public let style: Style
+    public let elements: [Element]
+}
+
+/// How a predicted glucose line is coloured, alike on the phone, the watch and the Live Activity.
+public enum GlucoseLine {
+    /// Splits ordered `elements` into runs of one style each. Every segment takes the style of its later element.
+    public static func runs<Element, Style: Equatable>(
+        of elements: [Element],
+        style: (Element) -> Style
+    ) -> [GlucoseLineRun<Element, Style>] {
+        var runs: [GlucoseLineRun<Element, Style>] = []
+        var current: (style: Style, elements: [Element])?
+
+        for index in elements.indices.dropFirst() {
+            let element = elements[index]
+            let segmentStyle = style(element)
+
+            if current?.style == segmentStyle {
+                current?.elements.append(element)
+            } else {
+                if let run = current {
+                    runs.append(GlucoseLineRun(style: run.style, elements: run.elements))
+                }
+                current = (segmentStyle, [elements[index - 1], element])
+            }
+        }
+        if let run = current {
+            runs.append(GlucoseLineRun(style: run.style, elements: run.elements))
+        }
+
+        return runs
+    }
+}

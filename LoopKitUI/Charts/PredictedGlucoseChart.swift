@@ -51,6 +51,10 @@ public class PredictedGlucoseChart: GlucoseChart, ChartProviding {
         }
     }
 
+    /// Colours glucose by value, as on the Apple Watch: each reading, each stretch of the prediction and the
+    /// touch highlight take the colour this returns. Nil draws everything in the glucose tint.
+    public var glucoseColor: ((HKQuantity) -> UIColor)?
+
     private var targetGlucosePoints = [TargetChartBar]()
 
     private var preMealOverrideDurationPoints: [ChartPoint] = []
@@ -170,29 +174,34 @@ extension PredictedGlucoseChart {
         // Grid lines
         let gridLayer = ChartGuideLinesForValuesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, settings: guideLinesLayerSettings, axisValuesX: Array(xAxisValues.dropFirst().dropLast()), axisValuesY: yAxisValues)
 
-        let circles = ChartPointsScatterCirclesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: glucosePoints, displayDelay: 0, itemSize: CGSize(width: 4, height: 4), itemFillColor: colors.glucoseTint, optimized: true)
+        let pointColor = self.pointColor(glucoseTint: colors.glucoseTint)
+
+        // One layer per colour, in first-seen order
+        var pointsByColor: [(color: UIColor, points: [ChartPoint])] = []
+        for point in glucosePoints {
+            let color = pointColor(point)
+            if let index = pointsByColor.firstIndex(where: { $0.color == color }) {
+                pointsByColor[index].points.append(point)
+            } else {
+                pointsByColor.append((color, [point]))
+            }
+        }
+        let circles: [ChartLayer?] = pointsByColor.map {
+            ChartPointsScatterCirclesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: $0.points, displayDelay: 0, itemSize: CGSize(width: 4, height: 4), itemFillColor: $0.color, optimized: true)
+        }
 
         var alternatePrediction: ChartLayer?
 
         if let altPoints = alternatePredictedGlucosePoints, altPoints.count > 1 {
-
-            let lineModel = ChartLineModel.predictionLine(points: altPoints, color: colors.glucoseTint, width: 2)
-
-            alternatePrediction = ChartPointsLineLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, lineModels: [lineModel])
+            alternatePrediction = predictionLayer(points: altPoints, color: pointColor, width: 2, xAxisLayer: xAxisLayer, yAxisLayer: yAxisLayer)
         }
 
         var prediction: ChartLayer?
 
         if predictedGlucosePoints.count > 1 {
-            let lineColor = (alternatePrediction == nil) ? colors.glucoseTint : UIColor.secondaryLabel
-
-            let lineModel = ChartLineModel.predictionLine(
-                points: predictedGlucosePoints,
-                color: lineColor,
-                width: 1
-            )
-
-            prediction = ChartPointsLineLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, lineModels: [lineModel])
+            // With an alternate prediction shown, the current one steps back to plain grey
+            let lineColor: (ChartPoint) -> UIColor = (alternatePrediction == nil) ? pointColor : { _ in UIColor.secondaryLabel }
+            prediction = predictionLayer(points: predictedGlucosePoints, color: lineColor, width: 1, xAxisLayer: xAxisLayer, yAxisLayer: yAxisLayer)
         }
 
         if gestureRecognizer != nil {
@@ -202,6 +211,7 @@ extension PredictedGlucoseChart {
                 axisLabelSettings: axisLabelSettings,
                 chartPoints: glucosePoints + (alternatePredictedGlucosePoints ?? predictedGlucosePoints),
                 tintColor: colors.glucoseTint,
+                pointColor: pointColor,
                 gestureRecognizer: gestureRecognizer
             )
         }
@@ -213,9 +223,8 @@ extension PredictedGlucoseChart {
             yAxisLayer,
             glucoseChartCache?.highlightLayer,
             prediction,
-            alternatePrediction,
-            circles
-        ]
+            alternatePrediction
+        ] + circles
 
         return Chart(
             frame: frame,
@@ -225,6 +234,23 @@ extension PredictedGlucoseChart {
         )
     }
     
+    /// The colour of a point on this chart: `glucoseColor` of its value, or the glucose tint when that is unset.
+    func pointColor(glucoseTint: UIColor) -> (ChartPoint) -> UIColor {
+        guard let glucoseColor else {
+            return { _ in glucoseTint }
+        }
+        let unit = glucoseUnit
+        return { point in glucoseColor(HKQuantity(unit: unit, doubleValue: point.y.scalar)) }
+    }
+
+    /// A dashed prediction line, each stretch in the colour of its later point.
+    private func predictionLayer(points: [ChartPoint], color: (ChartPoint) -> UIColor, width: CGFloat, xAxisLayer: ChartAxisLayer, yAxisLayer: ChartAxisLayer) -> ChartLayer {
+        let lineModels = GlucoseLine.runs(of: points, style: color).map {
+            ChartLineModel.predictionLine(points: $0.elements, color: $0.style, width: width)
+        }
+        return ChartPointsLineLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, lineModels: lineModels)
+    }
+
     private func determineYAxisValues(axisLabelSettings: ChartLabelSettings? = nil) -> [ChartAxisValue] {
         let points = [
             glucosePoints, predictedGlucosePoints,

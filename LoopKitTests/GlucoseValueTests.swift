@@ -155,3 +155,38 @@ class PredictedGlucoseValueCodableTests: XCTestCase {
         return decoder
     }()
 }
+
+class GlucoseLineTests: XCTestCase {
+    private struct Reading {
+        let minute: Double
+        let tier: String
+    }
+
+    private func runs(_ readings: [Reading]) -> [(tier: String, minutes: [Double])] {
+        GlucoseLine.runs(of: readings, style: \.tier).map { ($0.style, $0.elements.map(\.minute)) }
+    }
+
+    func testFewerThanTwoValuesDrawNothing() {
+        XCTAssertTrue(runs([]).isEmpty)
+        XCTAssertTrue(runs([Reading(minute: 0, tier: "in")]).isEmpty)
+    }
+
+    func testOneStyleIsOneRun() {
+        let result = runs([Reading(minute: 0, tier: "in"), Reading(minute: 5, tier: "in"), Reading(minute: 10, tier: "in")])
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(result[0].tier, "in")
+        XCTAssertEqual(result[0].minutes, [0, 5, 10])
+    }
+
+    func testSegmentTakesTheStyleOfItsLaterValue() {
+        let result = runs([Reading(minute: 0, tier: "in"), Reading(minute: 5, tier: "out"), Reading(minute: 10, tier: "out"), Reading(minute: 15, tier: "in")])
+        XCTAssertEqual(result.map(\.tier), ["out", "in"])
+        XCTAssertEqual(result[0].minutes, [0, 5, 10])
+        XCTAssertEqual(result[1].minutes, [10, 15])
+    }
+
+    func testRunsShareTheirBoundaryValue() {
+        let result = runs([Reading(minute: 0, tier: "in"), Reading(minute: 5, tier: "out"), Reading(minute: 10, tier: "urgent")])
+        XCTAssertEqual(result.map(\.minutes), [[0, 5], [5, 10]])
+    }
+}
