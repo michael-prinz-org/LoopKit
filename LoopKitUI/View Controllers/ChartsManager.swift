@@ -127,6 +127,15 @@ open class ChartsManager {
         }
     }
 
+    /// Hours between the labels and grid lines of the time axis, on clock hours divisible by it; above 1 when the hours are too narrow for a label each.
+    public var xAxisStepHours = 1 {
+        didSet {
+            if xAxisStepHours != oldValue {
+                xAxisValues = nil
+            }
+        }
+    }
+
     // MARK: - State
 
     private var xAxisValues: [ChartAxisValue]? {
@@ -181,6 +190,17 @@ open class ChartsManager {
             )
         ]
 
+        if xAxisStepHours > 1 {
+            let xAxisValues: [ChartAxisValue] = Self.xAxisDates(from: startDate, to: endDate, everyHours: xAxisStepHours).map {
+                ChartAxisValueDate(date: $0, formatter: timeFormatter, labelSettings: axisLabelSettings)
+            }
+            xAxisValues.first?.hidden = true
+            xAxisValues.last?.hidden = true
+
+            self.xAxisValues = xAxisValues
+            return
+        }
+
         let segments = ceil(endDate.timeIntervalSince(startDate).hours)
 
         let xAxisValues = ChartAxisValuesStaticGenerator.generateXAxisValuesWithChartPoints(points,
@@ -200,6 +220,29 @@ open class ChartsManager {
         xAxisValues.last?.hidden = true
 
         self.xAxisValues = xAxisValues
+    }
+
+    /// The dates of a time axis from `start` to `end`: both ends, and between them the full clock hours divisible by `step`.
+    ///
+    /// When the clocks go back, a repeated hour is marked once, so marks stay at least `step` hours apart.
+    static func xAxisDates(from start: Date, to end: Date, everyHours step: Int, calendar: Calendar = .current) -> [Date] {
+        var dates = [start]
+        var lastMark: Date?
+        var hour = calendar.dateInterval(of: .hour, for: start)?.start ?? start
+        while hour < end {
+            if hour > start,
+               calendar.component(.hour, from: hour) % step == 0,
+               lastMark.map({ hour.timeIntervalSince($0) >= .hours(Double(step)) }) ?? true
+            {
+                dates.append(hour)
+                lastMark = hour
+            }
+            hour = hour.addingTimeInterval(.hours(1))
+        }
+        if end > start {
+            dates.append(end)
+        }
+        return dates
     }
 
     /// Runs any necessary steps before rendering charts
