@@ -13,24 +13,14 @@ import UIKit
 final class ChartPointsTouchHighlightLayerViewCache {
     private lazy var containerView = UIView(frame: .zero)
 
-    private lazy var xAxisOverlayView = UIView()
-
     private lazy var point = ChartPointEllipseView(center: .zero, diameter: 16)
 
-    private lazy var labelY: UILabel = {
-        let label = UILabel()
-        label.font = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: UIFont.Weight.bold)
+    /// Shows the touched value and, to its right, its time.
+    private lazy var label = UILabel()
 
-        return label
-    }()
+    private let valueFont = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .bold)
 
-    private lazy var labelX: UILabel = {
-        let label = UILabel()
-        label.font = self.axisLabelSettings.font
-        label.textColor = self.axisLabelSettings.fontColor
-
-        return label
-    }()
+    private let timeFont = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .regular)
 
     private let axisLabelSettings: ChartLabelSettings
 
@@ -63,18 +53,6 @@ final class ChartPointsTouchHighlightLayerViewCache {
                 containerView.frame = chart.contentView.bounds
                 containerView.alpha = 1  // This is animated to 0 when touch last ended
 
-                let xAxisOverlayView = strongSelf.xAxisOverlayView
-                if xAxisOverlayView.superview == nil {
-                    xAxisOverlayView.frame = CGRect(
-                        origin: CGPoint(x: containerView.bounds.minX,
-                                        y: containerView.bounds.maxY + 1), // Don't clip X line
-                        size: xAxisLayer.frame.size
-                    )
-                    xAxisOverlayView.backgroundColor = .systemBackground
-                    xAxisOverlayView.isOpaque = true
-                    containerView.addSubview(xAxisOverlayView)
-                }
-
                 let highlightColor = pointColor?(chartPointModel.chartPoint) ?? tintColor
 
                 let point = strongSelf.point
@@ -85,36 +63,52 @@ final class ChartPointsTouchHighlightLayerViewCache {
                     containerView.addSubview(point)
                 }
 
-                if let text = chartPointModel.chartPoint.y.labels.first?.text {
-                    let label = strongSelf.labelY
-
-                    label.text = text
-                    label.textColor = highlightColor
-                    label.sizeToFit()
-                    label.center.y = containerView.frame.minY - 21
-                    label.center.x = chartPointModel.screenLoc.x
-                    label.frame.origin.x = min(max(label.frame.origin.x, containerView.bounds.minX), containerView.bounds.maxX - label.frame.size.width)
-                    label.frame.origin.makeIntegralInPlaceWithDisplayScale(chart.view.traitCollection.displayScale)
-
-                    if label.superview == nil {
-                        containerView.addSubview(label)
+                // Value and time share one line above the chart: the value bold in the highlight colour,
+                // the time to its right in the axis label colour.
+                let text = NSMutableAttributedString()
+                if let valueText = chartPointModel.chartPoint.y.labels.first?.text {
+                    text.append(NSAttributedString(string: valueText, attributes: [.font: strongSelf.valueFont, .foregroundColor: highlightColor]))
+                }
+                if let timeText = chartPointModel.chartPoint.x.labels.first?.text {
+                    if text.length > 0 {
+                        text.append(NSAttributedString(string: "  ", attributes: [.font: strongSelf.timeFont]))
                     }
+                    text.append(NSAttributedString(string: timeText, attributes: [.font: strongSelf.timeFont, .foregroundColor: strongSelf.axisLabelSettings.fontColor]))
                 }
 
-                if let text = chartPointModel.chartPoint.x.labels.first?.text {
-                    let label = strongSelf.labelX
-                    label.text = text
-                    label.sizeToFit()
-                    label.center = CGPoint(x: chartPointModel.screenLoc.x, y: xAxisOverlayView.center.y)
-                    label.frame.origin.makeIntegralInPlaceWithDisplayScale(chart.view.traitCollection.displayScale)
+                let label = strongSelf.label
+                label.attributedText = text
+                label.isHidden = text.length == 0
+                label.sizeToFit()
+                label.center.y = containerView.frame.minY - 21
+                label.center.x = chartPointModel.screenLoc.x
+                let visibleX = strongSelf.visibleXRange(of: chart)
+                label.frame.origin.x = min(max(label.frame.origin.x, visibleX.lowerBound), visibleX.upperBound - label.frame.size.width)
+                label.frame.origin.makeIntegralInPlaceWithDisplayScale(chart.view.traitCollection.displayScale)
 
-                    if label.superview == nil {
-                        containerView.addSubview(label)
-                    }
+                if label.superview == nil {
+                    containerView.addSubview(label)
                 }
-                
+
                 return containerView
             }
         )
+    }
+
+    /// The horizontal stretch of the chart's content view that is on screen: the content view's own width, narrowed
+    /// to the first ancestor that clips (the scroll view of a chart wider than the screen), so the label stays in view.
+    private func visibleXRange(of chart: Chart) -> ClosedRange<CGFloat> {
+        let contentBounds = chart.contentView.bounds
+        var ancestor = chart.contentView.superview
+        while let view = ancestor {
+            if view.clipsToBounds {
+                let clip = view.convert(view.bounds, to: chart.contentView)
+                let minX = max(contentBounds.minX, clip.minX)
+                let maxX = min(contentBounds.maxX, clip.maxX)
+                return minX < maxX ? minX...maxX : contentBounds.minX...contentBounds.maxX
+            }
+            ancestor = view.superview
+        }
+        return contentBounds.minX...contentBounds.maxX
     }
 }
