@@ -6,6 +6,7 @@
 //  Copyright © 2023 LoopKit Authors. All rights reserved.
 //
 
+
 public enum BolusActivationType: String, Codable {
     case automatic
     case manualNoRecommendation

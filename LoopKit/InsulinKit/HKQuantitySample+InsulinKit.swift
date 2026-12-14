@@ -8,6 +8,12 @@
 import HealthKit
 
 
+/// Defines the id Loop gave the dose when it sent it to the pump
+let MetadataKeyDoseId = "com.loopkit.InsulinKit.MetadataKeyDoseId"
+
+/// The key doseId was written under before it replaced decisionId
+let MetadataKeyDecisionId = "com.loopkit.InsulinKit.MetadataKeyDecisionId"
+
 /// Defines the scheduled basal insulin rate during the time of the basal delivery sample
 let MetadataKeyScheduledBasalRate = "com.loopkit.InsulinKit.MetadataKeyScheduledBasalRate"
 
@@ -29,16 +35,9 @@ let MetadataKeyAutomaticallyIssued = "com.loopkit.InsulinKit.MetadataKeyAutomati
 /// Flag indicating whether this dose is a suspend
 let MetadataKeyIsSuspend = "com.loopkit.InsulinKit.MetadataKeyIsSuspend"
 
-/// International units per pump unit of the insulin delivered (e.g. 2 for U200); absent means 1
-let MetadataKeyUnitsPerPumpUnit = "com.loopkit.InsulinKit.MetadataKeyUnitsPerPumpUnit"
-
 extension HKQuantitySample {
-    /// - Parameter unitsPerPumpUnit: Converts the dose's pump units into the international units HealthKit records.
-    convenience init?(type: HKQuantityType, unit: HKUnit, dose: DoseEntry, device: HKDevice?, provenanceIdentifier: String, syncVersion: Int = 1, unitsPerPumpUnit: Double = 1) {
-        let units = dose.unitsInDeliverableIncrements * unitsPerPumpUnit
-        let scheduledRate = dose.scheduledBasalRate.map {
-            HKQuantity(unit: .internationalUnitsPerHour, doubleValue: $0.doubleValue(for: .internationalUnitsPerHour) * unitsPerPumpUnit)
-        }
+    convenience init?(type: HKQuantityType, unit: HKUnit, dose: DoseEntry, device: HKDevice?, provenanceIdentifier: String, syncVersion: Int = 1) {
+        let units = dose.unitsInDeliverableIncrements
 
         guard let syncIdentifier = dose.syncIdentifier else {
             return nil
@@ -50,16 +49,13 @@ extension HKQuantitySample {
             MetadataKeyHasLoopKitOrigin: true,
             MetadataKeyManuallyEntered: dose.manuallyEntered
         ]
-        if unitsPerPumpUnit != 1 {
-            metadata[MetadataKeyUnitsPerPumpUnit] = unitsPerPumpUnit
-        }
-        
+
         switch dose.type {
         case .suspend:
             metadata[HKMetadataKeyInsulinDeliveryReason] = HKInsulinDeliveryReason.basal.rawValue
 
-            if let basalRate = scheduledRate {
-                metadata[MetadataKeyScheduledBasalRate] = basalRate
+            if let basalRate = dose.scheduledBasalRate {
+                metadata[MetadataKeyScheduledBasalRate] = basalRate.hkQuantity
             }
             metadata[MetadataKeyIsSuspend] = true
 
@@ -71,12 +67,12 @@ extension HKQuantitySample {
 
             metadata[HKMetadataKeyInsulinDeliveryReason] = HKInsulinDeliveryReason.basal.rawValue
 
-            if let basalRate = scheduledRate {
-                metadata[MetadataKeyScheduledBasalRate] = basalRate
+            if let basalRate = dose.scheduledBasalRate {
+                metadata[MetadataKeyScheduledBasalRate] = basalRate.hkQuantity
             }
 
             if dose.type == .tempBasal {
-                metadata[MetadataKeyProgrammedTempBasalRate] = HKQuantity(unit: .internationalUnitsPerHour, doubleValue: dose.unitsPerHour * unitsPerPumpUnit)
+                metadata[MetadataKeyProgrammedTempBasalRate] = HKQuantity(unit: .internationalUnitsPerHour, doubleValue: dose.unitsPerHour)
             }
 
             metadata[MetadataKeyIsSuspend] = dose.type == .suspend
@@ -90,13 +86,17 @@ extension HKQuantitySample {
         case .resume:
             return nil
         }
-        
+
         if let insulinType = dose.insulinType {
             metadata[MetadataKeyInsulinType] = insulinType.healthKitRepresentation
         }
-        
+
         if let automatic = dose.automatic {
             metadata[MetadataKeyAutomaticallyIssued] = automatic
+        }
+        
+        if let doseId = dose.doseId {
+            metadata[MetadataKeyDoseId] = doseId.uuidString
         }
 
         self.init(
@@ -125,31 +125,19 @@ extension HKQuantitySample {
         return HKInsulinDeliveryReason(rawValue: reason)
     }
 
-    var scheduledBasalRate: HKQuantity? {
-        inPumpUnits(metadata?[MetadataKeyScheduledBasalRate] as? HKQuantity)
+    var scheduledBasalRate: LoopQuantity? {
+        guard let hkQuantity = metadata?[MetadataKeyScheduledBasalRate] as? HKQuantity, let unit = LoopUnit.firstCompatible(with: hkQuantity) else {
+            return nil
+        }
+        return LoopQuantity(unit: unit, doubleValue: hkQuantity.doubleValue(for: unit.hkUnit))
     }
 
-    var programmedTempBasalRate: HKQuantity? {
-        inPumpUnits(metadata?[MetadataKeyProgrammedTempBasalRate] as? HKQuantity)
-    }
-
-    var unitsPerPumpUnit: Double {
-        metadata?[MetadataKeyUnitsPerPumpUnit] as? Double ?? 1
-    }
-
-    /// The delivered amount in the pump units Loop's dose history uses.
-    var pumpUnits: Double {
-        quantity.doubleValue(for: .internationalUnit()) / unitsPerPumpUnit
-    }
-
-    /// Like `pumpUnits`; samples from other apps (pens etc.) are international units and use `externalUnitsPerPumpUnit`.
-    func importedPumpUnits(externalUnitsPerPumpUnit: Double) -> Double {
-        hasLoopKitOrigin ? pumpUnits : quantity.doubleValue(for: .internationalUnit()) / externalUnitsPerPumpUnit
-    }
-
-    private func inPumpUnits(_ rate: HKQuantity?) -> HKQuantity? {
-        guard let rate = rate, unitsPerPumpUnit != 1 else { return rate }
-        return HKQuantity(unit: .internationalUnitsPerHour, doubleValue: rate.doubleValue(for: .internationalUnitsPerHour) / unitsPerPumpUnit)
+    var programmedTempBasalRate: LoopQuantity? {
+        guard let hkQuantity = metadata?[MetadataKeyProgrammedTempBasalRate] as? HKQuantity, let unit = LoopUnit.firstCompatible(with: hkQuantity) else {
+            return nil
+        }
+        
+        return LoopQuantity(unit: unit, doubleValue: hkQuantity.doubleValue(for: unit.hkUnit))
     }
 
     var isSuspend: Bool {
@@ -159,17 +147,21 @@ extension HKQuantitySample {
     var manuallyEntered: Bool {
         return metadata?[MetadataKeyManuallyEntered] as? Bool ?? false
     }
-    
+
     var automaticallyIssued: Bool? {
         return metadata?[MetadataKeyAutomaticallyIssued] as? Bool
     }
-    
+
     var insulinType: InsulinType? {
         guard let rawType = metadata?[MetadataKeyInsulinType] as? String else {
             return nil
         }
-        
+
         return InsulinType(healthKitRepresentation: rawType)
+    }
+    
+    var doseId: UUID? {
+        UUID(uuidString: metadata?[MetadataKeyDoseId] as? String ?? metadata?[MetadataKeyDecisionId] as? String ?? "")
     }
 
     /// Returns a DoseEntry representation of the sample.
@@ -201,16 +193,28 @@ extension HKQuantitySample {
             return nil
         }
 
-        let value: Double
+        let programmedValue: Double
         let unit: DoseUnit
         let deliveredUnits: Double?
-        
-        if let programmedRate = programmedTempBasalRate {
-            value = programmedRate.doubleValue(for: .internationalUnitsPerHour)
+
+        if type == .tempBasal,
+           let programmedRate = programmedTempBasalRate
+        {
+            programmedValue = programmedRate.doubleValue(for: .internationalUnitsPerHour)
             unit = .unitsPerHour
-            deliveredUnits = pumpUnits
+            deliveredUnits = quantity.doubleValue(for: .internationalUnit())
+        } else if type == .basal,
+                  let programmedRate = scheduledBasalRate
+        {
+            programmedValue = programmedRate.doubleValue(for: .internationalUnitsPerHour)
+            unit = .unitsPerHour
+            deliveredUnits = quantity.doubleValue(for: .internationalUnit())
+        } else if type == .suspend {
+            deliveredUnits = 0
+            programmedValue = 0
+            unit = .units
         } else {
-            value = pumpUnits
+            programmedValue = quantity.doubleValue(for: .internationalUnit())
             unit = .units
             deliveredUnits = nil
         }
@@ -219,8 +223,9 @@ extension HKQuantitySample {
             type: type,
             startDate: startDate,
             endDate: endDate,
-            value: value,
+            value: programmedValue,
             unit: unit,
+            doseId: doseId,
             deliveredUnits: deliveredUnits,
             description: nil,
             syncIdentifier: syncIdentifier,
@@ -258,7 +263,7 @@ extension InsulinType {
             return InsulinTypeHealthKitRepresentation.afrezza.rawValue
         }
     }
-    
+
     init?(healthKitRepresentation: String) {
         switch healthKitRepresentation {
         case InsulinTypeHealthKitRepresentation.novolog.rawValue:

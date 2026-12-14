@@ -40,9 +40,8 @@ class DosingDecisionStorePersistenceTests: PersistenceControllerTestCase, Dosing
 
     // MARK: -
 
-    func testStoreDosingDecision() {
+    func testStoreDosingDecision() async {
         let storeDosingDecisionHandler = expectation(description: "Store dosing decision handler")
-        let storeDosingDecisionCompletion = expectation(description: "Store dosing decision completion")
 
         var handlerInvocation = 0
 
@@ -57,18 +56,14 @@ class DosingDecisionStorePersistenceTests: PersistenceControllerTestCase, Dosing
             }
         }
 
-        dosingDecisionStore.storeDosingDecision(StoredDosingDecision(reason: "test")) {
-            storeDosingDecisionCompletion.fulfill()
-        }
+        await dosingDecisionStore.storeDosingDecision(StoredDosingDecision(reason: "test"))
 
-        wait(for: [storeDosingDecisionHandler, storeDosingDecisionCompletion], timeout: 30, enforceOrder: true)
+        await fulfillment(of: [storeDosingDecisionHandler], timeout: 30)
     }
 
-    func testStoreDosingDecisionMultiple() {
+    func testStoreDosingDecisionMultiple() async {
         let storeDosingDecisionHandler1 = expectation(description: "Store dosing decision handler 1")
         let storeDosingDecisionHandler2 = expectation(description: "Store dosing decision handler 2")
-        let storeDosingDecisionCompletion1 = expectation(description: "Store dosing decision completion 1")
-        let storeDosingDecisionCompletion2 = expectation(description: "Store dosing decision completion 2")
 
         var handlerInvocation = 0
 
@@ -85,21 +80,18 @@ class DosingDecisionStorePersistenceTests: PersistenceControllerTestCase, Dosing
             }
         }
 
-        dosingDecisionStore.storeDosingDecision(StoredDosingDecision(reason: "test")) {
-            storeDosingDecisionCompletion1.fulfill()
-        }
+        await dosingDecisionStore.storeDosingDecision(StoredDosingDecision(reason: "test"))
 
-        dosingDecisionStore.storeDosingDecision(StoredDosingDecision(reason: "test")) {
-            storeDosingDecisionCompletion2.fulfill()
-        }
+        await dosingDecisionStore.storeDosingDecision(StoredDosingDecision(reason: "test"))
 
-        wait(for: [storeDosingDecisionHandler1, storeDosingDecisionCompletion1, storeDosingDecisionHandler2, storeDosingDecisionCompletion2], timeout: 30, enforceOrder: true)
+        await fulfillment(of: [storeDosingDecisionHandler1, storeDosingDecisionHandler2], timeout: 30)
     }
 
     func testDosingDecisionObjectEncodable() throws {
         cacheStore.managedObjectContext.performAndWait {
             do {
                 let object = DosingDecisionObject(context: cacheStore.managedObjectContext)
+                object.id = UUID(uuidString: "A3290A49-2072-4F20-AD21-28856710E53D")!
                 object.data = try PropertyListEncoder().encode(StoredDosingDecision.test)
                 object.date = dateFormatter.date(from: "2100-01-02T03:03:00Z")!
                 object.modificationCounter = 123
@@ -113,7 +105,8 @@ class DosingDecisionStorePersistenceTests: PersistenceControllerTestCase, Dosing
         "duration" : 1800,
         "unitsPerHour" : 0.75
       },
-      "bolusUnits" : 1.25
+      "bolusUnits" : 1.25,
+      "direction" : "increase"
     },
     "carbEntry" : {
       "absorptionTime" : 18000,
@@ -144,11 +137,20 @@ class DosingDecisionStorePersistenceTests: PersistenceControllerTestCase, Dosing
         "udiDeviceIdentifier" : "CGM UDI Device Identifier"
       },
       "hasValidSensorSession" : true,
+      "inSensorWarmup" : false,
+      "isInoperable" : false,
       "lastCommunicationDate" : "2020-05-14T22:07:01Z"
     },
     "controllerStatus" : {
       "batteryLevel" : 0.5,
-      "batteryState" : "charging"
+      "batteryState" : "charging",
+      "build" : {
+        "buildDate" : "2026-11-16T15:40:00Z",
+        "buildNumber" : "58",
+        "version" : "3.15.0",
+        "workspaceBranch" : "dev",
+        "workspaceRevision" : "c50b6bb"
+      }
     },
     "controllerTimeZone" : {
       "identifier" : "America/Los_Angeles"
@@ -225,6 +227,7 @@ class DosingDecisionStorePersistenceTests: PersistenceControllerTestCase, Dosing
         "startDate" : "2020-05-14T22:38:15Z"
       }
     ],
+    "id" : "A3290A49-2072-4F20-AD21-28856710E53D",
     "insulinOnBoard" : {
       "startDate" : "2020-05-14T22:38:26Z",
       "value" : 1.5
@@ -240,14 +243,12 @@ class DosingDecisionStorePersistenceTests: PersistenceControllerTestCase, Dosing
         "notice" : {
           "predictedGlucoseBelowTarget" : {
             "minGlucose" : {
-              "endDate" : "2020-05-14T23:03:15Z",
               "quantity" : 75.5,
               "quantityUnit" : "mg/dL",
               "startDate" : "2020-05-14T23:03:15Z"
             }
           }
-        },
-        "pendingInsulin" : 0.75
+        }
       }
     },
     "manualBolusRequested" : 0.8,
@@ -360,6 +361,7 @@ class DosingDecisionStorePersistenceTests: PersistenceControllerTestCase, Dosing
     ]
   },
   "date" : "2100-01-02T03:03:00Z",
+  "id" : "A3290A49-2072-4F20-AD21-28856710E53D",
   "modificationCounter" : 123
 }
 """
@@ -425,6 +427,7 @@ class DosingDecisionStoreQueryAnchorTests: XCTestCase {
 
 class DosingDecisionStoreQueryTests: PersistenceControllerTestCase {
 
+    
     var dosingDecisionStore: DosingDecisionStore!
     var completion: XCTestExpectation!
     var queryAnchor: DosingDecisionStore.QueryAnchor!
@@ -499,10 +502,10 @@ class DosingDecisionStoreQueryTests: PersistenceControllerTestCase {
         wait(for: [completion], timeout: 30, enforceOrder: true)
     }
 
-    func testDataWithUnusedQueryAnchor() {
+    func testDataWithUnusedQueryAnchor() async {
         let syncIdentifiers = [generateSyncIdentifier(), generateSyncIdentifier(), generateSyncIdentifier()]
 
-        addData(withSyncIdentifiers: syncIdentifiers)
+        await addData(withSyncIdentifiers: syncIdentifiers)
 
         dosingDecisionStore.executeDosingDecisionQuery(fromQueryAnchor: queryAnchor, limit: limit) { result in
             switch result {
@@ -518,13 +521,13 @@ class DosingDecisionStoreQueryTests: PersistenceControllerTestCase {
             self.completion.fulfill()
         }
 
-        wait(for: [completion], timeout: 30, enforceOrder: true)
+        await fulfillment(of: [completion], timeout: 30)
     }
 
-    func testDataWithStaleQueryAnchor() {
+    func testDataWithStaleQueryAnchor() async {
         let syncIdentifiers = [generateSyncIdentifier(), generateSyncIdentifier(), generateSyncIdentifier()]
 
-        addData(withSyncIdentifiers: syncIdentifiers)
+        await addData(withSyncIdentifiers: syncIdentifiers)
 
         queryAnchor.modificationCounter = 2
 
@@ -540,13 +543,13 @@ class DosingDecisionStoreQueryTests: PersistenceControllerTestCase {
             self.completion.fulfill()
         }
 
-        wait(for: [completion], timeout: 30, enforceOrder: true)
+        await fulfillment(of: [completion])
     }
 
-    func testDataWithCurrentQueryAnchor() {
+    func testDataWithCurrentQueryAnchor() async {
         let syncIdentifiers = [generateSyncIdentifier(), generateSyncIdentifier(), generateSyncIdentifier()]
 
-        addData(withSyncIdentifiers: syncIdentifiers)
+        await addData(withSyncIdentifiers: syncIdentifiers)
 
         queryAnchor.modificationCounter = 3
 
@@ -561,13 +564,13 @@ class DosingDecisionStoreQueryTests: PersistenceControllerTestCase {
             self.completion.fulfill()
         }
 
-        wait(for: [completion], timeout: 30, enforceOrder: true)
+        await fulfillment(of: [completion])
     }
 
-    func testDataWithLimitZero() {
+    func testDataWithLimitZero() async {
         let syncIdentifiers = [generateSyncIdentifier(), generateSyncIdentifier(), generateSyncIdentifier()]
 
-        addData(withSyncIdentifiers: syncIdentifiers)
+        await addData(withSyncIdentifiers: syncIdentifiers)
 
         limit = 0
 
@@ -582,13 +585,13 @@ class DosingDecisionStoreQueryTests: PersistenceControllerTestCase {
             self.completion.fulfill()
         }
 
-        wait(for: [completion], timeout: 30, enforceOrder: true)
+        await fulfillment(of: [completion])
     }
 
-    func testDataWithLimitCoveredByData() {
+    func testDataWithLimitCoveredByData() async {
         let syncIdentifiers = [generateSyncIdentifier(), generateSyncIdentifier(), generateSyncIdentifier()]
 
-        addData(withSyncIdentifiers: syncIdentifiers)
+        await addData(withSyncIdentifiers: syncIdentifiers)
 
         limit = 2
 
@@ -605,15 +608,38 @@ class DosingDecisionStoreQueryTests: PersistenceControllerTestCase {
             self.completion.fulfill()
         }
 
-        wait(for: [completion], timeout: 30, enforceOrder: true)
+        await fulfillment(of: [completion], timeout: 30)
     }
 
-    private func addData(withSyncIdentifiers syncIdentifiers: [UUID]) {
-        let semaphore = DispatchSemaphore(value: 0)
-        for syncIdentifier in syncIdentifiers {
-            self.dosingDecisionStore.storeDosingDecision(StoredDosingDecision(reason: "test", syncIdentifier: syncIdentifier)) { semaphore.signal() }
+    func testGetDosingDecisionsInRange() async throws {
+        let start = Date()
+        for (minutes, experiments) in [(0, nil), (5, []), (10, ["guardAndRunway"]), (15, ["guardAndRunway"])] as [(Double, [String]?)] {
+            await dosingDecisionStore.storeDosingDecision(StoredDosingDecision(
+                date: start.addingTimeInterval(.minutes(minutes)),
+                reason: "test",
+                algorithmExperiments: experiments?.map { AlgorithmExperiment(identifier: $0) }))
         }
-        for _ in syncIdentifiers { semaphore.wait() }
+
+        struct ExperimentsRecord: Decodable {
+            let date: Date
+            let algorithmExperiments: [AlgorithmExperiment]?
+        }
+        let records = try await dosingDecisionStore.getDosingDecisions(start: start.addingTimeInterval(.minutes(5)), end: start.addingTimeInterval(.minutes(15)), as: ExperimentsRecord.self)
+
+        XCTAssertEqual(records.map(\.date), [start.addingTimeInterval(.minutes(5)), start.addingTimeInterval(.minutes(10))])
+        XCTAssertEqual(records.map { $0.algorithmExperiments?.map(\.identifier) }, [[], ["guardAndRunway"]])
+
+        let full = try await dosingDecisionStore.getDosingDecisions(start: start, end: start.addingTimeInterval(.minutes(5)), as: StoredDosingDecision.self)
+        XCTAssertEqual(full.count, 1)
+        XCTAssertNil(full.first?.algorithmExperiments)
+        completion.fulfill()
+        await fulfillment(of: [completion], timeout: 1)
+    }
+
+    private func addData(withSyncIdentifiers syncIdentifiers: [UUID]) async {
+        for syncIdentifier in syncIdentifiers {
+            await dosingDecisionStore.storeDosingDecision(StoredDosingDecision(reason: "test", syncIdentifier: syncIdentifier))
+        }
     }
 
     private func generateSyncIdentifier() -> UUID { UUID() }
@@ -627,11 +653,11 @@ class DosingDecisionStoreCriticalEventLogTests: PersistenceControllerTestCase {
     override func setUp() {
         super.setUp()
 
-        let dosingDecisions = [StoredDosingDecision(date: dateFormatter.date(from: "2100-01-02T03:08:00Z")!, controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!, reason: "test", syncIdentifier: UUID(uuidString: "18CF3948-0B3D-4B12-8BFE-14986B0E6784")!),
-                               StoredDosingDecision(date: dateFormatter.date(from: "2100-01-02T03:10:00Z")!, controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!, reason: "test", syncIdentifier: UUID(uuidString: "C86DEB61-68E9-464E-9DD5-96A9CB445FD3")!),
-                               StoredDosingDecision(date: dateFormatter.date(from: "2100-01-02T03:04:00Z")!, controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!, reason: "test", syncIdentifier: UUID(uuidString: "2B03D96C-6F5D-4140-99CD-80C3E64D6010")!),
-                               StoredDosingDecision(date: dateFormatter.date(from: "2100-01-02T03:06:00Z")!, controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!, reason: "test", syncIdentifier: UUID(uuidString: "FF1C4F01-3558-4FB2-957E-FA1522C4735E")!),
-                               StoredDosingDecision(date: dateFormatter.date(from: "2100-01-02T03:02:00Z")!, controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!, reason: "test", syncIdentifier: UUID(uuidString: "71B699D7-0E8F-4B13-B7A1-E7751EB78E74")!)]
+        let dosingDecisions = [StoredDosingDecision(id: UUID(uuidString: "c0623af6-85ac-402a-b306-9ee146378ac5")!, date: dateFormatter.date(from: "2100-01-02T03:08:00Z")!, controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!, reason: "test", syncIdentifier: UUID(uuidString: "18CF3948-0B3D-4B12-8BFE-14986B0E6784")!),
+                               StoredDosingDecision(id: UUID(uuidString: "1b59e4c8-8ea0-4fc3-bf39-e7293f578654")!, date: dateFormatter.date(from: "2100-01-02T03:10:00Z")!, controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!, reason: "test", syncIdentifier: UUID(uuidString: "C86DEB61-68E9-464E-9DD5-96A9CB445FD3")!),
+                               StoredDosingDecision(id: UUID(uuidString: "0c392b23-4486-4338-9a7e-e992abecc0f1")!, date: dateFormatter.date(from: "2100-01-02T03:04:00Z")!, controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!, reason: "test", syncIdentifier: UUID(uuidString: "2B03D96C-6F5D-4140-99CD-80C3E64D6010")!),
+                               StoredDosingDecision(id: UUID(uuidString: "5f78cb0b-7038-4943-8a05-24a97e90fd53")!, date: dateFormatter.date(from: "2100-01-02T03:06:00Z")!, controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!, reason: "test", syncIdentifier: UUID(uuidString: "FF1C4F01-3558-4FB2-957E-FA1522C4735E")!),
+                               StoredDosingDecision(id: UUID(uuidString: "b3cadadc-d590-4a68-b2e5-2b6459f81f80")!, date: dateFormatter.date(from: "2100-01-02T03:02:00Z")!, controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!, reason: "test", syncIdentifier: UUID(uuidString: "71B699D7-0E8F-4B13-B7A1-E7751EB78E74")!)]
 
         dosingDecisionStore = DosingDecisionStore(store: cacheStore, expireAfter: .hours(1))
 
@@ -680,9 +706,9 @@ class DosingDecisionStoreCriticalEventLogTests: PersistenceControllerTestCase {
                                                 progress: progress))
         XCTAssertEqual(outputStream.string, """
 [
-{"data":{"controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:08:00.000Z","reason":"test","syncIdentifier":"18CF3948-0B3D-4B12-8BFE-14986B0E6784"},"date":"2100-01-02T03:08:00.000Z","modificationCounter":1},
-{"data":{"controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:04:00.000Z","reason":"test","syncIdentifier":"2B03D96C-6F5D-4140-99CD-80C3E64D6010"},"date":"2100-01-02T03:04:00.000Z","modificationCounter":3},
-{"data":{"controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:06:00.000Z","reason":"test","syncIdentifier":"FF1C4F01-3558-4FB2-957E-FA1522C4735E"},"date":"2100-01-02T03:06:00.000Z","modificationCounter":4}
+{"data":{"controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:08:00.000Z","id":"C0623AF6-85AC-402A-B306-9EE146378AC5","reason":"test","syncIdentifier":"18CF3948-0B3D-4B12-8BFE-14986B0E6784"},"date":"2100-01-02T03:08:00.000Z","id":"C0623AF6-85AC-402A-B306-9EE146378AC5","modificationCounter":1},
+{"data":{"controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:04:00.000Z","id":"0C392B23-4486-4338-9A7E-E992ABECC0F1","reason":"test","syncIdentifier":"2B03D96C-6F5D-4140-99CD-80C3E64D6010"},"date":"2100-01-02T03:04:00.000Z","id":"0C392B23-4486-4338-9A7E-E992ABECC0F1","modificationCounter":3},
+{"data":{"controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:06:00.000Z","id":"5F78CB0B-7038-4943-8A05-24A97E90FD53","reason":"test","syncIdentifier":"FF1C4F01-3558-4FB2-957E-FA1522C4735E"},"date":"2100-01-02T03:06:00.000Z","id":"5F78CB0B-7038-4943-8A05-24A97E90FD53","modificationCounter":4}
 ]
 """
         )
@@ -720,7 +746,8 @@ class StoredDosingDecisionCodableTests: XCTestCase {
       "duration" : 1800,
       "unitsPerHour" : 0.75
     },
-    "bolusUnits" : 1.25
+    "bolusUnits" : 1.25,
+    "direction" : "increase"
   },
   "carbEntry" : {
     "absorptionTime" : 18000,
@@ -751,11 +778,20 @@ class StoredDosingDecisionCodableTests: XCTestCase {
       "udiDeviceIdentifier" : "CGM UDI Device Identifier"
     },
     "hasValidSensorSession" : true,
+    "inSensorWarmup" : false,
+    "isInoperable" : false,
     "lastCommunicationDate" : "2020-05-14T22:07:01Z"
   },
   "controllerStatus" : {
     "batteryLevel" : 0.5,
-    "batteryState" : "charging"
+    "batteryState" : "charging",
+    "build" : {
+      "buildDate" : "2026-11-16T15:40:00Z",
+      "buildNumber" : "58",
+      "version" : "3.15.0",
+      "workspaceBranch" : "dev",
+      "workspaceRevision" : "c50b6bb"
+    }
   },
   "controllerTimeZone" : {
     "identifier" : "America/Los_Angeles"
@@ -832,6 +868,7 @@ class StoredDosingDecisionCodableTests: XCTestCase {
       "startDate" : "2020-05-14T22:38:15Z"
     }
   ],
+  "id" : "A3290A49-2072-4F20-AD21-28856710E53D",
   "insulinOnBoard" : {
     "startDate" : "2020-05-14T22:38:26Z",
     "value" : 1.5
@@ -847,14 +884,12 @@ class StoredDosingDecisionCodableTests: XCTestCase {
       "notice" : {
         "predictedGlucoseBelowTarget" : {
           "minGlucose" : {
-            "endDate" : "2020-05-14T23:03:15Z",
             "quantity" : 75.5,
             "quantityUnit" : "mg/dL",
             "startDate" : "2020-05-14T23:03:15Z"
           }
         }
-      },
-      "pendingInsulin" : 0.75
+      }
     }
   },
   "manualBolusRequested" : 0.8,
@@ -970,6 +1005,25 @@ class StoredDosingDecisionCodableTests: XCTestCase {
         )
     }
 
+    func testCodableAlgorithmExperiments() throws {
+        var dosingDecision = StoredDosingDecision(date: dateFormatter.date(from: "2020-05-14T22:38:14Z")!,
+                                                  controllerTimeZone: TimeZone(identifier: "America/Los_Angeles")!,
+                                                  reason: "test",
+                                                  syncIdentifier: UUID(uuidString: "2A67A303-5203-4CB8-8263-79498265368E")!)
+        XCTAssertNil(try decoder.decode(StoredDosingDecision.self, from: encoder.encode(dosingDecision)).algorithmExperiments)
+
+        dosingDecision.algorithmExperiments = [
+            AlgorithmExperiment(identifier: "integralRetrospectiveCorrection"),
+            AlgorithmExperiment(identifier: "someFutureExperiment", parameters: .object(["gain": .number(0.5), "mode": .string("fast"), "levels": .array([.number(1), .null]), "enabled": .bool(true)]))
+        ]
+        let decoded = try decoder.decode(StoredDosingDecision.self, from: encoder.encode(dosingDecision))
+        XCTAssertEqual(decoded.algorithmExperiments, dosingDecision.algorithmExperiments)
+
+        // DosingDecisionStore persists decisions as property lists
+        let plistDecoded = try PropertyListDecoder().decode(StoredDosingDecision.self, from: PropertyListEncoder().encode(dosingDecision))
+        XCTAssertEqual(plistDecoded.algorithmExperiments, dosingDecision.algorithmExperiments)
+    }
+
     private func assertStoredDosingDecisionCodable(_ original: StoredDosingDecision, encodesJSON string: String) throws {
         let data = try encoder.encode(original)
         XCTAssertEqual(String(data: data, encoding: .utf8), string)
@@ -1032,12 +1086,6 @@ extension ManualBolusRecommendationWithDate: Equatable {
     }
 }
 
-extension ManualBolusRecommendation: Equatable {
-    public static func == (lhs: ManualBolusRecommendation, rhs: ManualBolusRecommendation) -> Bool {
-        return lhs.amount == rhs.amount && lhs.pendingInsulin == rhs.pendingInsulin && lhs.notice == rhs.notice
-    }
-}
-
 fileprivate extension StoredDosingDecision {
     static var test: StoredDosingDecision {
         let controllerTimeZone = TimeZone(identifier: "America/Los_Angeles")!
@@ -1045,7 +1093,7 @@ fileprivate extension StoredDosingDecision {
         let reason = "test"
         let settings = StoredDosingDecision.Settings(syncIdentifier: UUID(uuidString: "2B03D96C-99CD-4140-99CD-80C3E64D6011")!)
         let scheduleOverride = TemporaryScheduleOverride(context: .preMeal,
-                                                         settings: TemporaryScheduleOverrideSettings(unit: .milligramsPerDeciliter,
+                                                         settings: TemporaryPresetSettings(unit: .milligramsPerDeciliter,
                                                                                                      targetRange: DoubleRange(minValue: 80.0,
                                                                                                                               maxValue: 90.0),
                                                                                                      insulinNeedsScaleFactor: 1.5),
@@ -1054,7 +1102,12 @@ fileprivate extension StoredDosingDecision {
                                                          enactTrigger: .local,
                                                          syncIdentifier: UUID(uuidString: "394818CF-99CD-4B12-99CD-0E678414986B")!)
         let controllerStatus = StoredDosingDecision.ControllerStatus(batteryState: .charging,
-                                                                     batteryLevel: 0.5)
+                                                                     batteryLevel: 0.5,
+                                                                     build: StoredDosingDecision.ControllerStatus.Build(version: "3.15.0",
+                                                                                                                       buildNumber: "58",
+                                                                                                                       workspaceBranch: "dev",
+                                                                                                                       workspaceRevision: "c50b6bb",
+                                                                                                                       buildDate: "2026-11-16T15:40:00Z"))
         let pumpManagerStatus = PumpManagerStatus(timeZone: scheduleTimeZone,
                                                   device: HKDevice(name: "Pump Name",
                                                                    manufacturer: "Pump Manufacturer",
@@ -1081,13 +1134,13 @@ fileprivate extension StoredDosingDecision {
         let lastReservoirValue = StoredDosingDecision.LastReservoirValue(startDate: dateFormatter.date(from: "2020-05-14T22:07:19Z")!,
                                                                          unitVolume: 113.3)
         let historicalGlucose = [HistoricalGlucoseValue(startDate: dateFormatter.date(from: "2020-05-14T22:29:15Z")!,
-                                                        quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 117.3)),
+                                                        quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 117.3)),
                                  HistoricalGlucoseValue(startDate: dateFormatter.date(from: "2020-05-14T22:33:15Z")!,
-                                                        quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 119.5)),
+                                                        quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 119.5)),
                                  HistoricalGlucoseValue(startDate: dateFormatter.date(from: "2020-05-14T22:38:15Z")!,
-                                                        quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 121.8))]
+                                                        quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 121.8))]
         let originalCarbEntry = StoredCarbEntry(startDate: dateFormatter.date(from: "2020-01-02T03:00:23Z")!,
-                                                quantity: HKQuantity(unit: .gram(), doubleValue: 19),
+                                                quantity: LoopQuantity(unit: .gram, doubleValue: 19),
                                                 uuid: UUID(uuidString: "18CF3948-0B3D-4B12-8BFE-14986B0E6784")!,
                                                 provenanceIdentifier: "com.loopkit.loop",
                                                 syncIdentifier: "2B03D96C-6F5D-4140-99CD-80C3E64D6010",
@@ -1098,7 +1151,7 @@ fileprivate extension StoredDosingDecision {
                                                 userCreatedDate: dateFormatter.date(from: "2020-05-14T22:06:12Z")!,
                                                 userUpdatedDate: nil)
         let carbEntry = StoredCarbEntry(startDate: dateFormatter.date(from: "2020-01-02T03:00:23Z")!,
-                                        quantity: HKQuantity(unit: .gram(), doubleValue: 29),
+                                        quantity: LoopQuantity(unit: .gram, doubleValue: 29),
                                         uuid: UUID(uuidString: "135CDABE-9343-7242-4233-1020384789AE")!,
                                         provenanceIdentifier: "com.loopkit.loop",
                                         syncIdentifier: "2B03D96C-6F5D-4140-99CD-80C3E64D6010",
@@ -1113,10 +1166,10 @@ fileprivate extension StoredDosingDecision {
                                                       syncIdentifier: "d3876f59-adb3-4a4f-8b29-315cda22062e",
                                                       syncVersion: 1,
                                                       startDate: dateFormatter.date(from: "2020-05-14T22:09:00Z")!,
-                                                      quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 400),
+                                                      quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 400),
                                                       condition: .aboveRange,
                                                       trend: .downDownDown,
-                                                      trendRate: HKQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: -10.2),
+                                                      trendRate: LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: -10.2),
                                                       isDisplayOnly: false,
                                                       wasUserEntered: true,
                                                       device: HKDevice(name: "Device Name",
@@ -1141,18 +1194,17 @@ fileprivate extension StoredDosingDecision {
                                                                                                       start: dateFormatter.date(from: "2020-05-14T21:12:17Z")!,
                                                                                                       end: dateFormatter.date(from: "2020-05-14T23:12:17Z")!))
         let predictedGlucose = [PredictedGlucoseValue(startDate: dateFormatter.date(from: "2020-05-14T22:43:15Z")!,
-                                                      quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 123.3)),
+                                                      quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 123.3)),
                                 PredictedGlucoseValue(startDate: dateFormatter.date(from: "2020-05-14T22:48:15Z")!,
-                                                      quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 125.5)),
+                                                      quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 125.5)),
                                 PredictedGlucoseValue(startDate: dateFormatter.date(from: "2020-05-14T22:53:15Z")!,
-                                                      quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 127.8))]
+                                                      quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 127.8))]
         let tempBasalRecommendation = TempBasalRecommendation(unitsPerHour: 0.75,
                                                               duration: .minutes(30))
-        let automaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: tempBasalRecommendation, bolusUnits: 1.25)
+        let automaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: tempBasalRecommendation, direction: .increase, bolusUnits: 1.25)
         let manualBolusRecommendation = ManualBolusRecommendationWithDate(recommendation: ManualBolusRecommendation(amount: 1.2,
-                                                                                                                    pendingInsulin: 0.75,
-                                                                                                                    notice: .predictedGlucoseBelowTarget(minGlucose: PredictedGlucoseValue(startDate: dateFormatter.date(from: "2020-05-14T23:03:15Z")!,
-                                                                                                                                                                                           quantity: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 75.5)))),
+                                                                                                                    notice: .predictedGlucoseBelowTarget(minGlucose: SimpleGlucoseValue(startDate: dateFormatter.date(from: "2020-05-14T23:03:15Z")!,
+                                                                                                                                                                                           quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 75.5)))),
                                                                           date: dateFormatter.date(from: "2020-05-14T22:38:16Z")!)
         let manualBolusRequested = 0.8
         let warnings: [Issue] = [Issue(id: "one"),
@@ -1160,7 +1212,8 @@ fileprivate extension StoredDosingDecision {
         let errors: [Issue] = [Issue(id: "alpha"),
                                Issue(id: "bravo", details: ["size": "tiny"])]
 
-        return StoredDosingDecision(date: dateFormatter.date(from: "2020-05-14T22:38:14Z")!,
+        return StoredDosingDecision(id: UUID(uuidString: "A3290A49-2072-4F20-AD21-28856710E53D")!,
+                                    date: dateFormatter.date(from: "2020-05-14T22:38:14Z")!,
                                     controllerTimeZone: controllerTimeZone,
                                     reason: reason,
                                     settings: settings,

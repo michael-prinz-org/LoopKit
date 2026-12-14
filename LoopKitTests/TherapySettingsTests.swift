@@ -120,13 +120,6 @@ class TherapySettingsCodableTests: XCTestCase {
             "maxValue" : 90,
             "minValue" : 80
           }
-        },
-        "workoutRange" : {
-          "bloodGlucoseUnit" : "mg/dL",
-          "range" : {
-            "maxValue" : 140,
-            "minValue" : 130
-          }
         }
       },
       "defaultRapidActingModel" : "rapidActingAdult",
@@ -249,6 +242,37 @@ class TherapySettingsCodableTests: XCTestCase {
         XCTAssertEqual(encodedString, String(data: data, encoding: .utf8)!)
     }
 
+    func testTherapySettingDecodingSkipsAnUnreadableProfileOrScheduledSwitch() throws {
+        var settings = TherapySettings.test
+        let profile = try XCTUnwrap(TherapyProfile(name: "Weekend",
+                                                   glucoseTargetRangeSchedule: settings.glucoseTargetRangeSchedule,
+                                                   carbRatioSchedule: settings.carbRatioSchedule,
+                                                   basalRateSchedule: settings.basalRateSchedule,
+                                                   insulinSensitivitySchedule: settings.insulinSensitivitySchedule))
+        var unreadable = profile
+        unreadable.name = "School"
+        settings.therapyProfiles = [profile, unreadable]
+        settings.activeProfileName = "Weekend"
+        settings.scheduledSwitches = [ScheduledProfileSwitch(profileName: "Weekend", weekday: 7, time: 8 * 3600),
+                                      ScheduledProfileSwitch(profileName: "School", weekday: 2, time: 7 * 3600)]
+
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(settings)) as? [String: Any])
+        var profiles = try XCTUnwrap(json["therapyProfiles"] as? [[String: Any]])
+        profiles[1].removeValue(forKey: "basalRateSchedule")
+        json["therapyProfiles"] = profiles
+        var switches = try XCTUnwrap(json["scheduledSwitches"] as? [[String: Any]])
+        switches[1].removeValue(forKey: "profile")
+        json["scheduledSwitches"] = switches
+
+        let decoded = try decoder.decode(TherapySettings.self, from: JSONSerialization.data(withJSONObject: json))
+
+        XCTAssertEqual(decoded.therapyProfiles?.map(\.name), ["Weekend"])
+        XCTAssertEqual(decoded.scheduledSwitches?.map(\.profileName), ["Weekend"])
+        XCTAssertEqual(decoded.activeProfileName, "Weekend")
+        XCTAssertEqual(decoded.basalRateSchedule, settings.basalRateSchedule)
+        XCTAssertEqual(decoded.maximumBolus, settings.maximumBolus)
+    }
+
     func testTherapySettingDecoding() throws {
         let data = encodedString.data(using: .utf8)!
         let decoded = try decoder.decode(TherapySettings.self, from: data)
@@ -265,6 +289,66 @@ class TherapySettingsCodableTests: XCTestCase {
         XCTAssertEqual(decoded.carbRatioSchedule, expected.carbRatioSchedule)
         XCTAssertEqual(decoded.defaultRapidActingModel, expected.defaultRapidActingModel)
         XCTAssertEqual(decoded.glucoseTargetRangeSchedule, expected.glucoseTargetRangeSchedule)
+    }
+
+    func testMinimumConfiguredTargetLowerBound() {
+        let timeZone = TimeZone(secondsFromGMT: -25200)
+
+        // Start with no ranges set (before onboarding)
+        var settings = TherapySettings.test
+        settings.glucoseTargetRangeSchedule = nil
+        settings.correctionRangeOverrides = nil
+        settings.overridePresets = []
+
+        XCTAssertNil(settings.minimumConfiguredTargetLowerBound?.doubleValue(for: .milligramsPerDeciliter))
+
+        settings.glucoseTargetRangeSchedule = GlucoseRangeSchedule(
+            rangeSchedule: DailyQuantitySchedule(
+                unit: .milligramsPerDeciliter,
+                dailyItems: [RepeatingScheduleValue(startTime: .hours(0), value: DoubleRange(minValue: 100.0, maxValue: 110.0))],
+                timeZone: timeZone
+            )!
+        )
+
+        XCTAssertEqual(100 ,settings.minimumConfiguredTargetLowerBound?.doubleValue(for: .milligramsPerDeciliter))
+
+        settings.correctionRangeOverrides = CorrectionRangeOverrides(
+            preMeal: DoubleRange(minValue: 85.0, maxValue: 90.0),
+            unit: .milligramsPerDeciliter)
+
+        XCTAssertEqual(85 ,settings.minimumConfiguredTargetLowerBound?.doubleValue(for: .milligramsPerDeciliter))
+
+        let presetRange = LoopQuantity(
+            unit: .milligramsPerDeciliter,
+            doubleValue: 80
+        )...LoopQuantity(
+            unit: .milligramsPerDeciliter,
+            doubleValue: 90
+        )
+
+        settings.overridePresets = [TemporaryPreset(
+            symbol: "🏈",
+            name: "Football",
+            settings: TemporaryPresetSettings(targetRange: presetRange),
+            duration: .finite(300)
+        )]
+
+        XCTAssertEqual(80 ,settings.minimumConfiguredTargetLowerBound?.doubleValue(for: .milligramsPerDeciliter))
+
+    }
+
+    func testImpactSensitivityConvertsToDisplayUnits() throws {
+        var settings = TherapySettings.test
+        settings.insulinSensitivitySchedule = InsulinSensitivitySchedule(
+            unit: .milligramsPerDeciliter,
+            dailyItems: [RepeatingScheduleValue(startTime: .hours(0), value: 54.0)],
+            timeZone: .currentFixed
+        )
+
+        let isf = try XCTUnwrap(settings.impact(for: 1.5).isf)
+
+        XCTAssertEqual(isf.doubleValue(for: .milligramsPerDeciliterPerInternationalUnit), 36, accuracy: 0.001)
+        XCTAssertEqual(isf.doubleValue(for: LoopUnit.millimolesPerLiter.unitDivided(by: .internationalUnit)), 2.0, accuracy: 0.01)
     }
 }
 
@@ -300,7 +384,7 @@ fileprivate extension TherapySettings {
                          RepeatingScheduleValue(startTime: .hours(16), value: 40.0)],
             timeZone: timeZone)!
         let carbRatioSchedule = CarbRatioSchedule(
-            unit: .gram(),
+            unit: .gram,
 
             dailyItems: [RepeatingScheduleValue(startTime: .hours(0), value: 10.0),
                          RepeatingScheduleValue(startTime: .hours(8), value: 12.0),
@@ -313,7 +397,6 @@ fileprivate extension TherapySettings {
             timeZone: timeZone)!
         let correctionRangeOverrides = CorrectionRangeOverrides(
             preMeal: DoubleRange(minValue: 80.0, maxValue: 90.0),
-            workout: DoubleRange(minValue: 130.0, maxValue: 140.0),
             unit: .milligramsPerDeciliter)
 
         return TherapySettings(

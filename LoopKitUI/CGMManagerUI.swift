@@ -7,15 +7,29 @@
 
 import HealthKit
 import SwiftUI
+import UIKit
 import LoopKit
 
 public struct CGMManagerDescriptor {
     public let identifier: String
     public let localizedTitle: String
+    /// The models the plugin supports, or other details shown under the title in the picker
+    public let subtitle: String?
+    public let manufacturer: String?
+    public let image: UIImage?
 
-    public init(identifier: String, localizedTitle: String) {
+    public init(
+        identifier: String,
+        localizedTitle: String,
+        subtitle: String? = nil,
+        manufacturer: String?,
+        image: UIImage?
+    ) {
         self.identifier = identifier
         self.localizedTitle = localizedTitle
+        self.subtitle = subtitle
+        self.manufacturer = manufacturer
+        self.image = image
     }
 }
 
@@ -61,11 +75,12 @@ extension CGMManagerUI {
     }
 
     /// When conformance to the DisplayGlucoseUnitObserver is desired, use this function to be notified when the user display glucose unit changes
-    public func unitDidChange(to displayGlucoseUnit: HKUnit) {
+    public func unitDidChange(to displayGlucoseUnit: LoopUnit) {
         // optional
     }
 }
 
+@MainActor
 public protocol CGMManagerOnboardingDelegate: AnyObject {
     /// Informs the delegate that the specified CGM manager was created.
     ///
@@ -80,6 +95,7 @@ public protocol CGMManagerOnboardingDelegate: AnyObject {
     func cgmManagerOnboarding(didOnboardCGMManager cgmManager: CGMManagerUI)
 }
 
+@MainActor
 public protocol CGMManagerOnboarding {
     /// Delegate to notify about CGM manager onboarding.
     var cgmManagerOnboardingDelegate: CGMManagerOnboardingDelegate? { get set }

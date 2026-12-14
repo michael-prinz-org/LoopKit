@@ -7,26 +7,29 @@
 //
 
 import Foundation
-import HealthKit
 
 
-public struct DoseEntry: TimelineValue, Equatable {
-    public let type: DoseType
-    public let startDate: Date
+public struct DoseEntry: TimelineValue, Hashable {
+    public var type: DoseType
+    public var startDate: Date
     public var endDate: Date
-    internal let value: Double
-    public let unit: DoseUnit
-    public let deliveredUnits: Double?
-    public let description: String?
-    public let insulinType: InsulinType?
-    public let automatic: Bool?
-    public let manuallyEntered: Bool
-    public internal(set) var syncIdentifier: String?
-    public let isMutable: Bool
-    public let wasProgrammedByPumpUI: Bool
+    public var value: Double
+    public var unit: DoseUnit
+    /// The identifier Loop passed to `PumpManager.enactBolus` or `enactTempBasal` for this dose. Loop keys its `DoseMetadata` by it.
+    public var doseId: UUID?
+    /// What Loop knows about the dose, set when the pump reports it
+    public var metadata: DoseMetadata?
+    public var deliveredUnits: Double?
+    public var description: String?
+    public var insulinType: InsulinType?
+    public var automatic: Bool?
+    public var manuallyEntered: Bool
+    public var syncIdentifier: String?
+    public var isMutable: Bool
+    public var wasProgrammedByPumpUI: Bool
 
     /// The scheduled basal rate during this dose entry
-    public internal(set) var scheduledBasalRate: HKQuantity?
+    public var scheduledBasalRate: LoopQuantity?
 
     public init(suspendDate: Date, automatic: Bool? = nil, isMutable: Bool = false, wasProgrammedByPumpUI: Bool = false) {
         self.init(type: .suspend, startDate: suspendDate, value: 0, unit: .units, automatic: automatic, isMutable: isMutable, wasProgrammedByPumpUI: wasProgrammedByPumpUI)
@@ -37,12 +40,14 @@ public struct DoseEntry: TimelineValue, Equatable {
     }
 
     // If the insulin model field is nil, it's assumed that the model is the type of insulin the pump dispenses
-    public init(type: DoseType, startDate: Date, endDate: Date? = nil, value: Double, unit: DoseUnit, deliveredUnits: Double? = nil, description: String? = nil, syncIdentifier: String? = nil, scheduledBasalRate: HKQuantity? = nil, insulinType: InsulinType? = nil, automatic: Bool? = nil, manuallyEntered: Bool = false, isMutable: Bool = false, wasProgrammedByPumpUI: Bool = false) {
+    public init(type: DoseType, startDate: Date, endDate: Date? = nil, value: Double, unit: DoseUnit, doseId: UUID? = nil, metadata: DoseMetadata? = nil, deliveredUnits: Double? = nil, description: String? = nil, syncIdentifier: String? = nil, scheduledBasalRate: LoopQuantity? = nil, insulinType: InsulinType? = nil, automatic: Bool? = nil, manuallyEntered: Bool = false, isMutable: Bool = false, wasProgrammedByPumpUI: Bool = false) {
         self.type = type
         self.startDate = startDate
         self.endDate = endDate ?? startDate
         self.value = value
         self.unit = unit
+        self.doseId = doseId
+        self.metadata = metadata
         self.deliveredUnits = deliveredUnits
         self.description = description
         self.syncIdentifier = syncIdentifier
@@ -57,39 +62,16 @@ public struct DoseEntry: TimelineValue, Equatable {
 
 
 extension DoseEntry {
-    /// The same dose in other insulin units, e.g. 0.5 for U100 doses while U200 is in use. Pass `false` for
-    /// `includingScheduledBasalRate` when the rate was annotated from a schedule already in the new units.
-    public func scaled(by factor: Double, includingScheduledBasalRate: Bool) -> DoseEntry {
-        guard factor != 1 else { return self }
-        let rate = includingScheduledBasalRate
-            ? scheduledBasalRate.map { HKQuantity(unit: DoseEntry.unitsPerHour, doubleValue: $0.doubleValue(for: DoseEntry.unitsPerHour) * factor) }
-            : scheduledBasalRate
-        return DoseEntry(
-            type: type,
-            startDate: startDate,
-            endDate: endDate,
-            value: value * factor,
-            unit: unit,
-            deliveredUnits: deliveredUnits.map { $0 * factor },
-            description: description,
-            syncIdentifier: syncIdentifier,
-            scheduledBasalRate: rate,
-            insulinType: insulinType,
-            automatic: automatic,
-            manuallyEntered: manuallyEntered,
-            isMutable: isMutable,
-            wasProgrammedByPumpUI: wasProgrammedByPumpUI
-        )
-    }
-}
-
-extension DoseEntry {
-    public static var units = HKUnit.internationalUnit()
+    public static var units = LoopUnit.internationalUnit
     
-    public static let unitsPerHour = HKUnit.internationalUnit().unitDivided(by: .hour())
+    public static let unitsPerHour = LoopUnit.internationalUnitsPerHour
 
     private var hours: Double {
         return endDate.timeIntervalSince(startDate).hours
+    }
+
+    public var duration: TimeInterval {
+        return endDate.timeIntervalSince(startDate)
     }
 
     public var programmedUnits: Double {
@@ -170,6 +152,12 @@ extension DoseEntry {
     /// MinimedPumpmanager will be updated to report deliveredUnits, so this will end up not being used.
     private static let minimumMinimedIncrementPerUnit: Double = 20
 
+    /// The dosing decision the dose was enacted from. A dose stored before doseId replaced decisionId
+    /// has no metadata, and its doseId is the decision id.
+    public var decisionId: UUID? {
+        metadata.map { $0.decisionId } ?? doseId
+    }
+
     /// Returns the delivered units, or rounds to nearest deliverable (mdt) increment
     public var unitsInDeliverableIncrements: Double {
         guard case .unitsPerHour = unit else {
@@ -194,6 +182,7 @@ extension DoseEntry {
             "description: \(optionalString(description))",
             "scheduledBasalRate: \(optionalString(scheduledBasalRate))",
             "syncIdentifier: \(optionalString(syncIdentifier))",
+            "metadata: \(optionalString(metadata))",
         ].joined(separator: "\n")
     }
 }
@@ -206,13 +195,15 @@ extension DoseEntry: Codable {
         self.endDate = try container.decode(Date.self, forKey: .endDate)
         self.value = try container.decode(Double.self, forKey: .value)
         self.unit = try container.decode(DoseUnit.self, forKey: .unit)
+        self.doseId = try container.decodeIfPresent(UUID.self, forKey: .doseId) ?? container.decodeIfPresent(UUID.self, forKey: .decisionId)
+        self.metadata = try container.decodeIfPresent(DoseMetadata.self, forKey: .metadata)
         self.deliveredUnits = try container.decodeIfPresent(Double.self, forKey: .deliveredUnits)
         self.description = try container.decodeIfPresent(String.self, forKey: .description)
         self.syncIdentifier = try container.decodeIfPresent(String.self, forKey: .syncIdentifier)
         self.insulinType = try container.decodeIfPresent(InsulinType.self, forKey: .insulinType)
         if let scheduledBasalRate = try container.decodeIfPresent(Double.self, forKey: .scheduledBasalRate),
             let scheduledBasalRateUnit = try container.decodeIfPresent(String.self, forKey: .scheduledBasalRateUnit) {
-            self.scheduledBasalRate = HKQuantity(unit: HKUnit(from: scheduledBasalRateUnit), doubleValue: scheduledBasalRate)
+            self.scheduledBasalRate = LoopQuantity(unit: LoopUnit(from: scheduledBasalRateUnit), doubleValue: scheduledBasalRate)
         }
         self.automatic = try container.decodeIfPresent(Bool.self, forKey: .automatic)
         self.manuallyEntered = try container.decodeIfPresent(Bool.self, forKey: .manuallyEntered) ?? false
@@ -227,6 +218,8 @@ extension DoseEntry: Codable {
         try container.encode(endDate, forKey: .endDate)
         try container.encode(value, forKey: .value)
         try container.encode(unit, forKey: .unit)
+        try container.encodeIfPresent(doseId, forKey: .doseId)
+        try container.encodeIfPresent(metadata, forKey: .metadata)
         try container.encodeIfPresent(deliveredUnits, forKey: .deliveredUnits)
         try container.encodeIfPresent(description, forKey: .description)
         try container.encodeIfPresent(syncIdentifier, forKey: .syncIdentifier)
@@ -253,6 +246,9 @@ extension DoseEntry: Codable {
         case endDate
         case value
         case unit
+        case doseId
+        case decisionId // Before doseId replaced it
+        case metadata
         case deliveredUnits
         case description
         case syncIdentifier
@@ -289,12 +285,14 @@ extension DoseEntry: RawRepresentable {
         self.unit = unit
         self.manuallyEntered = manuallyEntered
 
+        self.doseId = UUID(uuidString: rawValue["doseId"] as? String ?? rawValue["decisionId"] as? String ?? "")
+        self.metadata = (rawValue["metadata"] as? Data).flatMap { try? DoseMetadata(encoded: $0) }
         self.deliveredUnits = rawValue["deliveredUnits"] as? Double
         self.description = rawValue["description"] as? String
         self.insulinType = (rawValue["insulinType"] as? InsulinType.RawValue).flatMap { InsulinType(rawValue: $0) }
         self.automatic = rawValue["automatic"] as? Bool
         self.syncIdentifier = rawValue["syncIdentifier"] as? String
-        self.scheduledBasalRate = (rawValue["scheduledBasalRate"] as? Double).flatMap { HKQuantity(unit: .internationalUnitsPerHour, doubleValue: $0) }
+        self.scheduledBasalRate = (rawValue["scheduledBasalRate"] as? Double).flatMap { LoopQuantity(unit: .internationalUnitsPerHour, doubleValue: $0) }
         self.isMutable = rawValue["isMutable"] as? Bool ?? false
         self.wasProgrammedByPumpUI = rawValue["wasProgrammedByPumpUI"] as? Bool ?? false
     }
@@ -311,6 +309,8 @@ extension DoseEntry: RawRepresentable {
             "wasProgrammedByPumpUI": wasProgrammedByPumpUI
         ]
 
+        rawValue["doseId"] = doseId?.uuidString
+        rawValue["metadata"] = try? metadata?.encoded()
         rawValue["deliveredUnits"] = deliveredUnits
         rawValue["description"] = description
         rawValue["insulinType"] = insulinType?.rawValue

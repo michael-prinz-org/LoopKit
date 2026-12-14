@@ -23,13 +23,25 @@ public enum CGMReadingResult {
 public struct CGMManagerStatus: Equatable {
     // Return false if no sensor active, or in a state where no future data is expected without user intervention
     public var hasValidSensorSession: Bool
+    
+    /// Return true if the sensor is warming up, otherwise false
+    public var inSensorWarmup: Bool
+    
+    /// Return true if the cgm is inoperable (e.g., failure state, expired, etc.), otherwise false
+    public var isInoperable: Bool
 
     public var lastCommunicationDate: Date?
 
     public var device: HKDevice?
     
-    public init(hasValidSensorSession: Bool, lastCommunicationDate: Date? = nil, device: HKDevice?) {
+    public init(hasValidSensorSession: Bool,
+                inSensorWarmup: Bool = false,
+                isInoperable: Bool = false,
+                lastCommunicationDate: Date? = nil,
+                device: HKDevice?) {
         self.hasValidSensorSession = hasValidSensorSession
+        self.inSensorWarmup = inSensorWarmup
+        self.isInoperable = isInoperable
         self.lastCommunicationDate = lastCommunicationDate
         self.device = device
     }
@@ -39,6 +51,8 @@ extension CGMManagerStatus: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.hasValidSensorSession = try container.decode(Bool.self, forKey: .hasValidSensorSession)
+        self.inSensorWarmup = try container.decodeIfPresent(Bool.self, forKey: .inSensorWarmup) ?? false
+        self.isInoperable = try container.decodeIfPresent(Bool.self, forKey: .isInoperable) ?? false
         self.lastCommunicationDate = try container.decodeIfPresent(Date.self, forKey: .lastCommunicationDate)
         self.device = try container.decodeIfPresent(CodableDevice.self, forKey: .device)?.device
     }
@@ -46,12 +60,16 @@ extension CGMManagerStatus: Codable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(hasValidSensorSession, forKey: .hasValidSensorSession)
+        try container.encode(inSensorWarmup, forKey: .inSensorWarmup)
+        try container.encode(isInoperable, forKey: .isInoperable)
         try container.encodeIfPresent(lastCommunicationDate, forKey: .lastCommunicationDate)
         try container.encodeIfPresent(device.map { CodableDevice($0) }, forKey: .device)
     }
 
     private enum CodingKeys: String, CodingKey {
         case hasValidSensorSession
+        case inSensorWarmup
+        case isInoperable
         case lastCommunicationDate
         case device
     }
@@ -66,42 +84,54 @@ public protocol CGMManagerStatusObserver: AnyObject {
     func cgmManager(_ manager: CGMManager, didUpdate status: CGMManagerStatus)
 }
 
+/// Calls to the delegate may come from any thread or actor; the delegate decides where its own work runs. A
+/// manager awaits each call before making the next, so the delegate sees them in the order they happened.
 public protocol CGMManagerDelegate: DeviceManagerDelegate, CGMManagerStatusObserver {
     /// Asks the delegate for a date with which to filter incoming glucose data
     ///
     /// - Parameter manager: The manager instance
     /// - Returns: The date data occuring on or after which should be kept
-    func startDateToFilterNewData(for manager: CGMManager) -> Date?
+    func startDateToFilterNewData(for manager: CGMManager) async -> Date?
 
     /// Informs the delegate that the device has updated with a new result
     ///
     /// - Parameters:
     ///   - manager: The manager instance
     ///   - result: The result of the update
-    func cgmManager(_ manager: CGMManager, hasNew readingResult: CGMReadingResult) -> Void
+    func cgmManager(_ manager: CGMManager, hasNew readingResult: CGMReadingResult) async
 
     /// Informs the delegate that the device has reported a new event
     ///
     /// - Parameters:
     ///   - manager: The manager instance
     ///   - event: The new event
-    func cgmManager(_ manager: CGMManager, hasNew events: [PersistedCgmEvent]) -> Void
+    func cgmManager(_ manager: CGMManager, hasNew events: [PersistedCgmEvent]) async
 
     /// Informs the delegate that the manager is deactivating and should be deleted
     ///
     /// - Parameter manager: The manager instance
-    func cgmManagerWantsDeletion(_ manager: CGMManager)
+    func cgmManagerWantsDeletion(_ manager: CGMManager) async
 
     /// Informs the delegate that the manager has updated its state and should be persisted.
     ///
     /// - Parameter manager: The manager instance
-    func cgmManagerDidUpdateState(_ manager: CGMManager)
-    
-    /// Asks the delegate for credential store prefix to avoid namespace conflicts
+    func cgmManagerDidUpdateState(_ manager: CGMManager) async
+
+    /// Asks the delegate for credential store prefix to avoid namespace conflicts. Called from any thread.
     ///
     /// - Parameter manager: The manager instance
     /// - Returns: The unique prefix for the credential store
     func credentialStoragePrefix(for manager: CGMManager) -> String
+
+    /// Asks the delegate whether the app can read the CGM directly on Apple Watch. Called from any thread.
+    ///
+    /// - Parameter manager: The manager instance
+    /// - Returns: true if the app's watch app can read the sensor itself
+    func supportsWatchDirectRead(for manager: CGMManager) -> Bool
+}
+
+public extension CGMManagerDelegate {
+    func supportsWatchDirectRead(for manager: CGMManager) -> Bool { false }
 }
 
 
@@ -113,9 +143,18 @@ public protocol CGMManager: DeviceManager {
     /// Whether the device is capable of waking the app
     var providesBLEHeartbeat: Bool { get }
 
+    /// True when this CGM source has its own first-party glucose-level
+    /// alerting (e.g. Dexcom G6/G7 via the Dexcom app, MiaoMiao with
+    /// SpikeApp, etc.). When true, Loop suppresses its own
+    /// threshold-based glucose alerts for samples from this source so
+    /// the user isn't double-alerted. Sensor-lifecycle alerts (expiry,
+    /// session ended) are unaffected. Default is false — the CGMs that
+    /// don't ship native alerts are the more common DIY case.
+    var providesOwnGlucoseAlerts: Bool { get }
+
     /// The length of time to keep samples in HealthKit before removal. Return nil to never remove samples.
     var managedDataInterval: TimeInterval? { get }
-    
+
     /// The length of time to delay until storing samples into HealthKit.  Return 0 for no delay.
     static var healthKitStorageDelay: TimeInterval { get }
 
@@ -125,10 +164,6 @@ public protocol CGMManager: DeviceManager {
 
     /// The current status of the cgm manager
     var cgmManagerStatus: CGMManagerStatus { get }
-
-    /// The queue on which CGMManagerDelegate methods are called
-    /// Setting to nil resets to a default provided by the manager
-    var delegateQueue: DispatchQueue! { get set }
 
 
     /// Implementations of this function must call the `completion` block, with the appropriate `CGMReadingResult`
@@ -159,10 +194,18 @@ public protocol CGMManager: DeviceManager {
     /// - Parameter observer: The observing object
     func removeStatusObserver(_ observer: CGMManagerStatusObserver)
 
-    /// Requests that the manager completes its deletion process
+    /// Whether the manager is scanning for a sensor it has not yet connected to.
+    var isSearchingForSensor: Bool { get }
+
+    /// A short text form of what needs the user's attention (a code to enter, the app to keep open), for
+    /// a small display; nil for nothing. Changes are reported to status observers.
+    var shortStatusNote: String? { get }
+
+    /// Tears the manager down and asks its delegate to remove it. Returns once the delegate has removed it.
     ///
-    /// - Parameter completion: Action to take after the CGM manager is deleted
-    func delete(completion: @escaping () -> Void)
+    /// Implementations that tear down first should finish that teardown, including awaiting any alert
+    /// retractions, before awaiting `cgmManagerDelegate?.cgmManagerWantsDeletion(self)`.
+    func delete() async
 }
 
 public extension CGMManager {
@@ -182,25 +225,21 @@ public extension CGMManager {
     }
 }
 
+
 public extension CGMManager {
     var appURL: URL? {
         return nil
     }
-    
+
+    /// Default: this CGM source doesn't provide its own glucose alerts.
+    /// Loop's GlucoseAlertManager will evaluate samples against
+    /// thresholds. Plugins like Dexcom-app-paired G7 should override
+    /// to `true`.
+    var providesOwnGlucoseAlerts: Bool { false }
+
     /// Default is no delay to store samples in HealthKit
     static var healthKitStorageDelay: TimeInterval { 0 }
 
-    /// Convenience wrapper for notifying the delegate of deletion on the delegate queue
-    ///
-    /// - Parameters:
-    ///   - completion: A closure called from the delegate queue after the delegate is called
-    func notifyDelegateOfDeletion(completion: @escaping () -> Void) {
-        delegateQueue.async {
-            self.cgmManagerDelegate?.cgmManagerWantsDeletion(self)
-            completion()
-        }
-    }
-    
     func addStatusObserver(_ observer: CGMManagerStatusObserver, queue: DispatchQueue) {
         // optional since a CGM manager may not support status observers
     }
@@ -209,8 +248,12 @@ public extension CGMManager {
         // optional since a CGM manager may not support status observers
     }
 
+    var isSearchingForSensor: Bool { false }
+
+    var shortStatusNote: String? { nil }
+
     /// Override this default behaviour if the CGM Manager needs to complete tasks before being deleted
-    func delete(completion: @escaping () -> Void) {
-        notifyDelegateOfDeletion(completion: completion)
+    func delete() async {
+        await cgmManagerDelegate?.cgmManagerWantsDeletion(self)
     }
 }

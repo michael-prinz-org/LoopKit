@@ -10,7 +10,6 @@ import SwiftUI
 import HealthKit
 import LoopKit
 
-
 public struct GlucoseRangePicker: View {
     public enum UsageContext: Equatable {
         /// This picker is one component of a larger multi-component picker (e.g. a schedule item picker).
@@ -20,21 +19,21 @@ public struct GlucoseRangePicker: View {
         case independent
     }
 
-    @Binding var lowerBound: HKQuantity
-    @Binding var upperBound: HKQuantity
-    var unit: HKUnit
-    var minValue: HKQuantity?
-    var maxValue: HKQuantity?
-    var guardrail: Guardrail<HKQuantity>
+    @Binding var lowerBound: LoopQuantity
+    @Binding var upperBound: LoopQuantity
+    var unit: LoopUnit
+    var minValue: LoopQuantity?
+    var maxValue: LoopQuantity?
+    var guardrail: Guardrail<LoopQuantity>
     var formatter: NumberFormatter
     var usageContext: UsageContext
 
     public init(
-        range: Binding<ClosedRange<HKQuantity>>,
-        unit: HKUnit,
-        minValue: HKQuantity?,
-        maxValue: HKQuantity? = nil,
-        guardrail: Guardrail<HKQuantity>,
+        range: Binding<ClosedRange<LoopQuantity>>,
+        unit: LoopUnit,
+        minValue: LoopQuantity?,
+        maxValue: LoopQuantity? = nil,
+        guardrail: Guardrail<LoopQuantity>,
         usageContext: UsageContext = .independent
     ) {
         self._lowerBound = Binding(
@@ -75,84 +74,74 @@ public struct GlucoseRangePicker: View {
         switch usageContext {
         case .component(availableWidth: let availableWidth):
             body(availableWidth: availableWidth)
+                .frame(height: 216)
         case .independent:
             GeometryReader { geometry in
-                HStack(spacing: 0) {
-                    Spacer()
-                    self.body(availableWidth: geometry.size.width)
-                    Spacer()
-                }
+                body(availableWidth: geometry.size.width)
             }
             .frame(height: 216)
         }
     }
 
     private func body(availableWidth: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            GlucoseValuePicker(
-                value: $lowerBound,
-                unit: unit,
-                guardrail: guardrail,
-                bounds: lowerBoundRange,
-                isUnitLabelVisible: false
-            )
-            .frame(width: availableWidth / 3)
-            .overlay(
-                Text(separator)
-                    .foregroundColor(Color(.secondaryLabel))
-                    .offset(x: spacing + separatorWidth),
-                alignment: .trailing
-            )
-            .padding(.leading, usageContext == .independent ? unitLabelWidth : 0)
-            .padding(.trailing, spacing + separatorWidth + spacing)
-            .clipped()
-            .compositingGroup()
-            .accessibility(identifier: "min_glucose_picker")
+        HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                lowerBoundPicker
+                    .clipped()
+                    .compositingGroup()
+                    .accessibility(identifier: "min_glucose_picker")
 
-            GlucoseValuePicker(
-                value: $upperBound,
-                unit: unit,
-                guardrail: guardrail,
-                bounds: upperBoundRange
-            )
-            .frame(width: availableWidth / 3)
-            .padding(.trailing, unitLabelWidth)
-            .clipped()
-            .compositingGroup()
-            .accessibility(identifier: "max_glucose_picker")
+                Text(separator)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                upperBoundPicker
+                    .clipped()
+                    .compositingGroup()
+                    .accessibility(identifier: "max_glucose_picker")
+            }
+            // Keep the mathematical lower–upper ordering in right-to-left interfaces.
+            .environment(\.layoutDirection, .leftToRight)
+
+            Text(unit.shortLocalizedUnitString())
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
         }
+        .frame(width: availableWidth)
+    }
+
+    private var lowerBoundPicker: some View {
+        GlucoseValuePicker(
+            value: $lowerBound,
+            unit: unit,
+            guardrail: guardrail,
+            selectableValues: lowerBoundRange.glucosePickerValues(unit: unit),
+            isUnitLabelVisible: false
+        )
+        .accessibility(identifier: "min_glucose_picker")
+    }
+
+    private var upperBoundPicker: some View {
+        GlucoseValuePicker(
+            value: $upperBound,
+            unit: unit,
+            guardrail: guardrail,
+            selectableValues: upperBoundRange.glucosePickerValues(unit: unit),
+            isUnitLabelVisible: false
+        )
+        .accessibility(identifier: "max_glucose_picker")
     }
 
     var separator: String { "–" }
 
-    var separatorWidth: CGFloat {
-        let attributedSeparator = NSAttributedString(
-            string: separator,
-            attributes: [.font: UIFont.preferredFont(forTextStyle: .body)]
-        )
-
-        return attributedSeparator.size().width
-    }
-
-    var spacing: CGFloat { 4 }
-
-    var unitLabelWidth: CGFloat {
-        let attributedUnitString = NSAttributedString(
-            string: unit.shortLocalizedUnitString(),
-            attributes: [.font: UIFont.preferredFont(forTextStyle: .body)]
-        )
-
-        return attributedUnitString.size().width
-    }
-
-    var lowerBoundRange: ClosedRange<HKQuantity> {
+    var lowerBoundRange: ClosedRange<LoopQuantity> {
         let min = minValue.map { Swift.max(guardrail.absoluteBounds.lowerBound, $0) }
             ?? guardrail.absoluteBounds.lowerBound
         let max = Swift.min(guardrail.absoluteBounds.upperBound, upperBound)
         return min...max
     }
 
-    var upperBoundRange: ClosedRange<HKQuantity> {
+    var upperBoundRange: ClosedRange<LoopQuantity> {
         let min = max(guardrail.absoluteBounds.lowerBound, lowerBound)
         let max = maxValue.map { Swift.min(guardrail.absoluteBounds.upperBound, $0) }
             ?? guardrail.absoluteBounds.upperBound

@@ -11,14 +11,18 @@ import SwiftCharts
 import UIKit
 
 final class ChartPointsTouchHighlightLayerViewCache {
+    static let defaultPointSize: CGFloat = 16
+
     private lazy var containerView = UIView(frame: .zero)
 
-    private lazy var point = ChartPointEllipseView(center: .zero, diameter: 16)
+    private lazy var point = ChartPointEllipseView(center: .zero, diameter: ChartPointsTouchHighlightLayerViewCache.defaultPointSize)
 
-    /// Shows the touched value and, to its right, its time.
+    /// Shows the touched value with its unit and, to its right, its time.
     private lazy var label = UILabel()
 
-    private let valueFont = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .bold)
+    private let valueFont = UIFont.systemFont(ofSize: 20, weight: .semibold)
+
+    private let unitFont = UIFont.systemFont(ofSize: 15, weight: .regular)
 
     private let timeFont = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .regular)
 
@@ -26,8 +30,9 @@ final class ChartPointsTouchHighlightLayerViewCache {
 
     private(set) var highlightLayer: ChartPointsTouchHighlightLayer<ChartPoint, UIView>!
 
-    /// `pointColor` colours the highlight after the touched point; without it the highlight uses `tintColor`.
-    init(xAxisLayer: ChartAxisLayer, yAxisLayer: ChartAxisLayer, axisLabelSettings: ChartLabelSettings, chartPoints: [ChartPoint], tintColor: UIColor, pointColor: ((ChartPoint) -> UIColor)? = nil, gestureRecognizer: UIGestureRecognizer? = nil, onCompleteHighlight: (() -> Void)? = nil) {
+    /// The highlight takes a point's `overrideColor`, else `pointColor` of the point, else `tintColor`.
+    /// `backgroundColor` is kept for the charts' calls; the time now sits next to the value, so no x-axis overlay is drawn.
+    init(xAxisLayer: ChartAxisLayer, yAxisLayer: ChartAxisLayer, axisLabelSettings: ChartLabelSettings, chartPoints: [ChartPoint], tintColor: UIColor, pointColor: ((ChartPoint) -> UIColor)? = nil, backgroundColor: UIColor, allowOverridingTintColor: Bool = false, allowOverridingHighlightPointSize: Bool = false, highlightPointOffsetY: CGFloat = 0, highlightLabelOffsetY: CGFloat = 0, gestureRecognizer: UIGestureRecognizer? = nil, onCompleteHighlight: (() -> Void)? = nil) {
 
         self.axisLabelSettings = axisLabelSettings
 
@@ -53,23 +58,39 @@ final class ChartPointsTouchHighlightLayerViewCache {
                 containerView.frame = chart.contentView.bounds
                 containerView.alpha = 1  // This is animated to 0 when touch last ended
 
-                let highlightColor = pointColor?(chartPointModel.chartPoint) ?? tintColor
+                let chartPoint = chartPointModel.chartPoint
+                let highlightColor = chartPoint.overrideColor ?? pointColor?(chartPoint) ?? tintColor
+                let pointSize = (allowOverridingHighlightPointSize ? chartPoint.overrideHighlightPointSize : nil) ?? ChartPointsTouchHighlightLayerViewCache.defaultPointSize
 
                 let point = strongSelf.point
-                point.center = chartPointModel.screenLoc
-                point.fillColor = highlightColor.withAlphaComponent(0.5)
-                point.setNeedsDisplay()
+                if point.frame.width != pointSize {
+                    point.frame.size = CGSize(width: pointSize, height: pointSize)
+                }
+                point.center = CGPoint(x: chartPointModel.screenLoc.x, y: chartPointModel.screenLoc.y + highlightPointOffsetY)
+                if point.superview == nil || point.fillColor != highlightColor {
+                    // The colour follows the touched point, e.g. its glucose range or a carb entry's override
+                    point.fillColor = highlightColor
+                    point.setNeedsDisplay()
+                }
                 if point.superview == nil {
+                    point.alpha = 0.5
                     containerView.addSubview(point)
                 }
 
-                // Value and time share one line above the chart: the value bold in the highlight colour,
-                // the time to its right in the axis label colour.
+                // Value and time share one line above the chart: the value large with its unit in the highlight
+                // colour, the time to its right in the axis label colour.
                 let text = NSMutableAttributedString()
-                if let valueText = chartPointModel.chartPoint.y.labels.first?.text {
-                    text.append(NSAttributedString(string: valueText, attributes: [.font: strongSelf.valueFont, .foregroundColor: highlightColor]))
+                let yValue = chartPoint.y
+                let valueString = String(describing: yValue.copy)
+                if !valueString.isEmpty {
+                    let unitString = String(describing: yValue).replacingOccurrences(of: valueString, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    text.append(NSAttributedString(string: valueString, attributes: [.font: strongSelf.valueFont, .foregroundColor: highlightColor]))
+                    if !unitString.isEmpty {
+                        text.append(NSAttributedString(string: "\u{00a0}", attributes: [.font: strongSelf.unitFont]))
+                        text.append(NSAttributedString(string: unitString, attributes: [.font: strongSelf.unitFont, .foregroundColor: highlightColor]))
+                    }
                 }
-                if let timeText = chartPointModel.chartPoint.x.labels.first?.text {
+                if let timeText = chartPoint.x.labels.first?.text {
                     if text.length > 0 {
                         text.append(NSAttributedString(string: "  ", attributes: [.font: strongSelf.timeFont]))
                     }
@@ -80,7 +101,7 @@ final class ChartPointsTouchHighlightLayerViewCache {
                 label.attributedText = text
                 label.isHidden = text.length == 0
                 label.sizeToFit()
-                label.center.y = containerView.frame.minY - 21
+                label.center.y = containerView.frame.minY - 21 - highlightLabelOffsetY
                 label.center.x = chartPointModel.screenLoc.x
                 let visibleX = strongSelf.visibleXRange(of: chart)
                 label.frame.origin.x = min(max(label.frame.origin.x, visibleX.lowerBound), visibleX.upperBound - label.frame.size.width)

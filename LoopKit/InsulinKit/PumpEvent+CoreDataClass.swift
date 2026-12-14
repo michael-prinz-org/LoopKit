@@ -9,7 +9,6 @@
 import Foundation
 import CoreData
 
-
 class PumpEvent: NSManagedObject {
 
     var doseType: DoseType? {
@@ -200,6 +199,8 @@ extension PumpEvent {
                 endDate: endDate,
                 value: value,
                 unit: unit,
+                doseId: doseId,
+                metadata: metadata.flatMap { try? DoseMetadata(encoded: $0) },
                 deliveredUnits: deliveredUnits,
                 syncIdentifier: syncIdentifier,
                 insulinType: insulinType,
@@ -218,6 +219,8 @@ extension PumpEvent {
             endDate = entry.endDate
             value = entry.value
             unit = entry.unit
+            doseId = entry.doseId
+            metadata = try? entry.metadata?.encoded()
             deliveredUnits = entry.deliveredUnits
             insulinType = entry.insulinType
             automatic = entry.automatic
@@ -246,5 +249,6 @@ extension PumpEvent {
         dose = event.dose
         automatic = event.automatic
         alarmType = event.alarmType
+        componentReplacement = try? event.componentReplacement?.encoded()
     }
 }

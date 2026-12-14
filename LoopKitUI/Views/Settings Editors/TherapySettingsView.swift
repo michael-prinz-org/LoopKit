@@ -7,7 +7,6 @@
 //
 
 import AVFoundation
-import HealthKit
 import LoopKit
 import SwiftUI
 
@@ -16,6 +15,8 @@ public struct TherapySettingsView: View {
     @Environment(\.chartColorPalette) var chartColorPalette
     @Environment(\.dismissAction) var dismissAction
     @Environment(\.appName) private var appName
+    @Environment(\.dosingStrategySelectionEnabled) var dosingStrategySelectionEnabled
+    @Environment(\.guidanceColors) private var guidanceColors
 
     public struct ActionButton {
         public init(localizedString: String, action: @escaping () -> Void) {
@@ -28,7 +29,7 @@ public struct TherapySettingsView: View {
 
     private let mode: SettingsPresentationMode
 
-    @ObservedObject var viewModel: TherapySettingsViewModel
+    @State var viewModel: TherapySettingsViewModel
         
     private let actionButton: ActionButton?
     private let headerContent: AnyView?
@@ -49,6 +50,17 @@ public struct TherapySettingsView: View {
         
     public var body: some View {
         content
+            .alert(LocalizedString("Settings Not Saved", comment: "Title of the alert shown when a therapy settings change was refused"),
+                   isPresented: saveErrorIsPresented,
+                   presenting: viewModel.saveError) { _ in
+                Button(LocalizedString("OK", comment: "Button to dismiss a therapy settings save error"), role: .cancel) {}
+            } message: { error in
+                Text(error.localizedDescription)
+            }
+    }
+
+    private var saveErrorIsPresented: Binding<Bool> {
+        Binding(get: { viewModel.saveError != nil }, set: { if !$0 { viewModel.saveError = nil } })
     }
     
     private var content: some View {
@@ -90,18 +102,15 @@ public struct TherapySettingsView: View {
                 cards.append(summaryHeaderSection)
             }
         }
+        if mode == .settings, showsActiveProfile {
+            cards.append(activeProfileSection)
+        }
         cards.append(suspendThresholdSection)
         cards.append(correctionRangeSection)
         cards.append(preMealCorrectionRangeSection)
-        if !viewModel.sensitivityOverridesEnabled {
-            cards.append(workoutCorrectionRangeSection)
-        }
         cards.append(carbRatioSection)
         cards.append(basalRatesSection)
         cards.append(deliveryLimitsSection)
-        if viewModel.adultChildInsulinModelSelectionEnabled {
-            cards.append(insulinModelSection)
-        }
         cards.append(insulinSensitivitiesSection)
         if mode == .settings, let additionalContent = additionalContent {
             cards.append(Card { additionalContent })
@@ -120,7 +129,7 @@ public struct TherapySettingsView: View {
         Button(action: dismissAction) {
             Text(LocalizedString("Done", comment: "Text for dismiss button"))
                 .bold()
-        }
+        }.accessibilityIdentifier("button_done")
     }
     
     @ViewBuilder
@@ -132,6 +141,7 @@ public struct TherapySettingsView: View {
                 }
                 .buttonStyle(ActionButtonStyle(.primary))
                 .padding()
+                .accessibilityIdentifier("button_\(actionButton.localizedString.lowercased())")
             }
         }
     }
@@ -139,6 +149,33 @@ public struct TherapySettingsView: View {
 
 // MARK: Sections
 extension TherapySettingsView {
+
+    /// Shown once profiles other than Default exist, so it is clear which profile the schedule editors change.
+    private var showsActiveProfile: Bool {
+        (viewModel.therapySettings.therapyProfiles?.count ?? 0) > 1 || viewModel.therapySettings.activeProfileName != nil
+    }
+
+    private var activeProfileSection: Card {
+        let name = TherapyProfiles.activeName(viewModel.therapySettings.activeProfileName)
+        let isDefault = name == TherapyProfile.defaultName
+        return Card {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: isDefault ? "person.crop.circle" : "exclamationmark.circle.fill")
+                    .font(.title2)
+                    .foregroundColor(isDefault ? .accentColor : guidanceColors.warning)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(String(format: LocalizedString("Editing profile: %1$@", comment: "Therapy settings banner title (1: active profile name)"), name))
+                        .bold()
+                        .accessibilityIdentifier("text_ActiveProfile")
+                    Text(String(format: LocalizedString("Changes to the correction range, carb ratios, basal rates and insulin sensitivities are saved to %1$@, the active profile, and %2$@ uses them right away.", comment: "Therapy settings banner text (1: active profile name, 2: app name)"), name, appName))
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
     
     private var prescriptionSection: Card {
         Card {
@@ -146,8 +183,10 @@ extension TherapySettingsView {
                 VStack(alignment: .leading) {
                     Text(LocalizedString("Prescription", comment: "title for prescription section"))
                         .bold()
+                        .accessibilityIdentifier("titleText_Prescription")
                     Spacer()
                     DescriptiveText(label: prescriptionDescriptiveText)
+                        .accessibilityIdentifier("descriptiveText_Prescription")
                 }
                 Spacer()
             }
@@ -201,7 +240,7 @@ extension TherapySettingsView {
                     isEditing: false,
                     // Workaround for strange animation behavior on appearance
                     forceDisableAnimations: true
-                )
+                ).accessibilityIdentifier("glucoseSafetyLimitValue")
             }
         }
     }
@@ -219,11 +258,12 @@ extension TherapySettingsView {
                                       range: items[index].value,
                                       unit: glucoseUnit,
                                       guardrail: .correctionRange)
+                    .accessibilityIdentifier("correctionRangeValue")
                 }
             }
         }
     }
-    
+
     private var preMealCorrectionRangeSection: Card {
         card(for: .preMealCorrectionRangeOverride) {
             let correctionRangeOverrides = self.viewModel.correctionRangeOverrides
@@ -234,22 +274,6 @@ extension TherapySettingsView {
                     displayGlucoseUnit: glucoseUnit,
                     preset: CorrectionRangeOverrides.Preset.preMeal,
                     suspendThreshold: viewModel.suspendThreshold,
-                    correctionRangeScheduleRange: schedule.scheduleRange()
-                )
-            }
-        }
-    }
-    
-    private var workoutCorrectionRangeSection: Card {
-        card(for: .workoutCorrectionRangeOverride) {
-            let correctionRangeOverrides = self.viewModel.correctionRangeOverrides
-            if let schedule = self.viewModel.glucoseTargetRangeSchedule {
-                SectionDivider()
-                CorrectionRangeOverridesRangeItem(
-                    value: correctionRangeOverrides,
-                    displayGlucoseUnit: glucoseUnit,
-                    preset: CorrectionRangeOverrides.Preset.workout,
-                    suspendThreshold: self.viewModel.suspendThreshold,
                     correctionRangeScheduleRange: schedule.scheduleRange()
                 )
             }
@@ -272,6 +296,7 @@ extension TherapySettingsView {
                                       value:  items[index].value,
                                       unit: .internationalUnitsPerHour,
                                       guardrail: .basalRate(supportedBasalRates: supportedBasalRates))
+                    .accessibilityIdentifier("basalRateValue")
                 }
                 SectionDivider()
                 HStack {
@@ -279,10 +304,11 @@ extension TherapySettingsView {
                         .bold()
                         .foregroundColor(.primary)
                     Spacer()
-                    Text(String(format: "%.2f ",total))
+                    (Text(String(format: "%.2f ",total))
                         .foregroundColor(.primary) +
                     Text(NSLocalizedString("U/day", comment: "The text indicating U/day for Daily Schedule Basal"))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.secondary))
+                    .accessibilityIdentifier("basalRateTotalValue")
                 }
             }
         }
@@ -290,8 +316,10 @@ extension TherapySettingsView {
     
     private var deliveryLimitsSection: Card {
         card(for: .deliveryLimits) {
-            SectionDivider()
-            self.maxBasalRateItem
+            if dosingStrategySelectionEnabled {
+                SectionDivider()
+                self.maxBasalRateItem
+            }
             SettingsDivider()
             self.maxBolusItem
         }
@@ -303,7 +331,7 @@ extension TherapySettingsView {
             Spacer()
             if let basalRates = self.viewModel.pumpSupportedIncrements()?.basalRates {
                 GuardrailConstrainedQuantityView(
-                    value: self.viewModel.therapySettings.maximumBasalRatePerHour.map { HKQuantity(unit: .internationalUnitsPerHour, doubleValue: $0) },
+                    value: self.viewModel.therapySettings.maximumBasalRatePerHour.map { LoopQuantity(unit: .internationalUnitsPerHour, doubleValue: $0) },
                     unit: .internationalUnitsPerHour,
                     guardrail: .maximumBasalRate(
                         supportedBasalRates: basalRates,
@@ -312,7 +340,7 @@ extension TherapySettingsView {
                     isEditing: false,
                     // Workaround for strange animation behavior on appearance
                     forceDisableAnimations: true
-                )
+                ).accessibilityIdentifier("maxBasalRateValue")
             }
         }
         .accessibilityElement(children: .combine)
@@ -324,45 +352,18 @@ extension TherapySettingsView {
             Spacer()
             if let maximumBolusVolumes = self.viewModel.pumpSupportedIncrements()?.maximumBolusVolumes {
                 GuardrailConstrainedQuantityView(
-                    value: self.viewModel.therapySettings.maximumBolus.map { HKQuantity(unit: .internationalUnit(), doubleValue: $0) },
-                    unit: .internationalUnit(),
+                    value: self.viewModel.therapySettings.maximumBolus.map { LoopQuantity(unit: .internationalUnit, doubleValue: $0) },
+                    unit: .internationalUnit,
                     guardrail: .maximumBolus(supportedBolusVolumes: maximumBolusVolumes),
                     isEditing: false,
                     // Workaround for strange animation behavior on appearance
                     forceDisableAnimations: true
-                )
+                ).accessibilityIdentifier("maxBolusValue")
             }
         }
         .accessibilityElement(children: .combine)
     }
         
-    private var insulinModelSection: Card {
-        card(for: .insulinModel) {
-            if let insulinModelPreset = self.viewModel.therapySettings.defaultRapidActingModel {
-                SectionDivider()
-                HStack {
-                    // Spacing and paddings here is my best guess based on the design...
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(insulinModelPreset.title)
-                            .font(.body)
-                            .padding(.top, 5)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(insulinModelPreset.subtitle)
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .padding(.bottom, 8)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                    Image(systemName: "checkmark")
-                        .font(Font.system(.title2).weight(.semibold))
-                        .foregroundColor(.accentColor)
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
-    }
-
     private var carbRatioSection: Card {
         card(for: .carbRatio) {
             if let items = viewModel.therapySettings.carbRatioSchedule?.items {
@@ -375,6 +376,7 @@ extension TherapySettingsView {
                                       value: items[index].value,
                                       unit: .gramsPerUnit,
                                       guardrail: .carbRatio)
+                    .accessibilityIdentifier("carbRatioValue")
                 }
             }
         }
@@ -392,6 +394,7 @@ extension TherapySettingsView {
                                       value: items[index].value,
                                       unit: sensitivityUnit,
                                       guardrail: .insulinSensitivity)
+                    .accessibilityIdentifier("insulinSensitivityValue")
                 }
             }
         }
@@ -424,15 +427,11 @@ extension TherapySettingsView {
         case .glucoseTargetRange:
            CorrectionRangeScheduleEditor(mode: mode, therapySettingsViewModel: viewModel, didSave: dismiss)
         case .preMealCorrectionRangeOverride:
-            CorrectionRangeOverridesEditor(mode: mode, therapySettingsViewModel: viewModel, preset: .preMeal, didSave: dismiss)
-        case .workoutCorrectionRangeOverride:
-           CorrectionRangeOverridesEditor(mode: mode, therapySettingsViewModel: viewModel, preset: .workout, didSave: dismiss)
+            CorrectionRangeOverridesEditor(therapySettingsViewModel: viewModel, preset: .preMeal, didSave: dismiss)
         case .basalRate:
             BasalRateScheduleEditor(mode: mode, therapySettingsViewModel: viewModel, didSave: dismiss)
         case .deliveryLimits:
             DeliveryLimitsEditor(mode: mode, therapySettingsViewModel: viewModel, didSave: dismiss)
-        case .insulinModel:
-            InsulinModelSelection(mode: mode, therapySettingsViewModel: viewModel, chartColors: chartColorPalette, didSave: dismiss)
         case .carbRatio:
             CarbRatioScheduleEditor(mode: mode, therapySettingsViewModel: viewModel, didSave: dismiss)
         case .insulinSensitivity:
@@ -446,12 +445,19 @@ extension TherapySettingsView {
 // MARK: Utilities
 extension TherapySettingsView {
     
-    private var glucoseUnit: HKUnit {
+    private var glucoseUnit: LoopUnit {
         displayGlucosePreference.unit
     }
     
-    private var sensitivityUnit: HKUnit {
-        glucoseUnit.unitDivided(by: .internationalUnit())
+    private var sensitivityUnit: LoopUnit {
+        switch glucoseUnit {
+        case .milligramsPerDeciliter:
+            return .milligramsPerDeciliterPerInternationalUnit
+        case .millimolesPerLiter:
+            return .millimolesPerLiterPerInternationalUnit
+        default:
+            fatalError()
+        }
     }
     
     private func card<Content>(for therapySetting: TherapySetting, @ViewBuilder content: @escaping () -> Content) -> Card where Content: View {
@@ -459,7 +465,7 @@ extension TherapySettingsView {
             SectionWithTapToEdit(
                 isEnabled: mode != .acceptanceFlow,
                 title: therapySetting.title,
-                descriptiveText: therapySetting.descriptiveText(appName: appName),
+                descriptiveText: therapySetting.descriptiveText(appName: appName, dosingStrategySelectionEnabled: dosingStrategySelectionEnabled),
                 destination: { dismiss in
                     screen(for: therapySetting, dismiss: dismiss)
                         .environment(\.dismissAction, dismiss)
@@ -470,13 +476,13 @@ extension TherapySettingsView {
     }
 }
 
-typealias HKQuantityGuardrail = Guardrail<HKQuantity>
+typealias LoopQuantityGuardrail = Guardrail<LoopQuantity>
 
 struct ScheduleRangeItem: View {
     let time: TimeInterval
     let range: DoubleRange
-    let unit: HKUnit
-    let guardrail: HKQuantityGuardrail
+    let unit: LoopUnit
+    let guardrail: LoopQuantityGuardrail
     
     public var body: some View {
         ScheduleItemView(time: time,
@@ -492,14 +498,14 @@ struct ScheduleRangeItem: View {
 struct ScheduleValueItem: View {
     let time: TimeInterval
     let value: Double
-    let unit: HKUnit
-    let guardrail: HKQuantityGuardrail
+    let unit: LoopUnit
+    let guardrail: LoopQuantityGuardrail
     
     public var body: some View {
         ScheduleItemView(time: time,
                          isEditing: .constant(false),
                          valueContent: {
-                            GuardrailConstrainedQuantityView(value: HKQuantity(unit: unit, doubleValue: value), unit: unit, guardrail: guardrail, isEditing: false)
+                            GuardrailConstrainedQuantityView(value: LoopQuantity(unit: unit, doubleValue: value), unit: unit, guardrail: guardrail, isEditing: false)
                                 .padding(.leading, 10)
                          },
                          expandedContent: { EmptyView() })
@@ -508,10 +514,10 @@ struct ScheduleValueItem: View {
 
 struct CorrectionRangeOverridesRangeItem: View {
     let value: CorrectionRangeOverrides
-    let displayGlucoseUnit: HKUnit
+    let displayGlucoseUnit: LoopUnit
     let preset: CorrectionRangeOverrides.Preset
     let suspendThreshold: GlucoseThreshold?
-    let correctionRangeScheduleRange: ClosedRange<HKQuantity>
+    let correctionRangeScheduleRange: ClosedRange<LoopQuantity>
     
     public var body: some View {
         CorrectionRangeOverridesExpandableSetting(
@@ -560,10 +566,12 @@ struct SectionWithTapToEdit<Content, NavigationDestination>: View where Content:
             VStack(alignment: .leading) {
                 Text(title)
                     .bold()
+                    .accessibilityIdentifier("titleText_\(title.replacingOccurrences(of: " ", with: ""))")
                 Spacer()
                 HStack {
                     DescriptiveText(label: descriptiveText)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("descriptiveText_\(title.replacingOccurrences(of: " ", with: ""))")
                     Spacer()
                     if isEnabled {
                         NavigationLink(destination: destination(onFinish), isActive: $isActive) {
@@ -597,12 +605,10 @@ public struct TherapySettingsView_Previews: PreviewProvider {
 
     static let preview_therapySettings = TherapySettings(
         glucoseTargetRangeSchedule: GlucoseRangeSchedule(unit: .milligramsPerDeciliter, dailyItems: preview_glucoseScheduleItems),
-        correctionRangeOverrides: CorrectionRangeOverrides(preMeal: DoubleRange(88...99),
-                                                           workout: DoubleRange(99...111),
-                                                           unit: .milligramsPerDeciliter),
+        correctionRangeOverrides: CorrectionRangeOverrides(preMeal: DoubleRange(88...99), unit: .milligramsPerDeciliter),
         maximumBolus: 4,
         suspendThreshold: GlucoseThreshold.init(unit: .milligramsPerDeciliter, value: 60),
-        insulinSensitivitySchedule: InsulinSensitivitySchedule(unit: HKUnit.milligramsPerDeciliter.unitDivided(by: HKUnit.internationalUnit()), dailyItems: []),
+        insulinSensitivitySchedule: InsulinSensitivitySchedule(unit: .milligramsPerDeciliterPerInternationalUnit, dailyItems: []),
         carbRatioSchedule: nil,
         basalRateSchedule: BasalRateSchedule(dailyItems: [RepeatingScheduleValue(startTime: 0, value: 0.2), RepeatingScheduleValue(startTime: 1800, value: 0.75)]))
 

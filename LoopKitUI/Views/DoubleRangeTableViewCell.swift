@@ -9,7 +9,6 @@
 import UIKit
 import LoopKit
 
-
 protocol DoubleRangeTableViewCellDelegate: AnyObject {
     func doubleRangeTableViewCellDidBeginEditing(_ cell: DoubleRangeTableViewCell)
     func doubleRangeTableViewCellDidUpdateRange(_ cell: DoubleRangeTableViewCell)

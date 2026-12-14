@@ -8,7 +8,6 @@
 import Foundation
 import LoopKit
 import SwiftCharts
-import HealthKit
 import UIKit
 
 public class PredictedGlucoseChart: GlucoseChart, ChartProviding {
@@ -33,33 +32,24 @@ public class PredictedGlucoseChart: GlucoseChart, ChartProviding {
     /// The chart points for alternate predicted glucose
     public private(set) var alternatePredictedGlucosePoints: [ChartPoint]?
 
+    /// The chart points for the forecast a low guard checks, drawn dotted
+    public private(set) var guardPredictedGlucosePoints: [ChartPoint]?
+
     public var targetGlucoseSchedule: GlucoseRangeSchedule? {
         didSet {
             targetGlucosePoints = []
         }
     }
 
-    public var preMealOverride: TemporaryScheduleOverride? {
-        didSet {
-            preMealOverrideDurationPoints = []
-        }
-    }
+    public var preMealOverride: TemporaryScheduleOverride?
 
-    public var scheduleOverride: TemporaryScheduleOverride? {
-        didSet {
-            targetOverrideDurationPoints = []
-        }
-    }
+    public var scheduleOverride: TemporaryScheduleOverride?
 
     /// Colours glucose by value, as on the Apple Watch: each reading, each stretch of the prediction and the
     /// touch highlight take the colour this returns. Nil draws everything in the glucose tint.
-    public var glucoseColor: ((HKQuantity) -> UIColor)?
+    public var glucoseColor: ((LoopQuantity) -> UIColor)?
 
     private var targetGlucosePoints = [TargetChartBar]()
-
-    private var preMealOverrideDurationPoints: [ChartPoint] = []
-
-    private var targetOverrideDurationPoints: [ChartPoint] = []
 
     private var glucoseChartCache: ChartPointsTouchHighlightLayerViewCache?
 
@@ -93,41 +83,19 @@ extension PredictedGlucoseChart {
         glucosePoints = []
         predictedGlucosePoints = []
         alternatePredictedGlucosePoints = nil
+        guardPredictedGlucosePoints = nil
         targetGlucosePoints = [TargetChartBar]()
-        targetOverrideDurationPoints = []
 
         glucoseChartCache = nil
     }
 
-    public func generate(withFrame frame: CGRect, xAxisModel: ChartAxisModel, xAxisValues: [ChartAxisValue], axisLabelSettings: ChartLabelSettings, guideLinesLayerSettings: ChartGuideLinesLayerSettings, colors: ChartColorPalette, chartSettings: ChartSettings, labelsWidthY: CGFloat, gestureRecognizer: UIGestureRecognizer?, traitCollection: UITraitCollection) -> Chart
+    public func generate(withFrame frame: CGRect, xAxisModel: ChartAxisModel, xAxisValues: [ChartAxisValue], axisLabelSettings: ChartLabelSettings, guideLinesLayerSettings: ChartGuideLinesLayerSettings, colors: ChartColorPalette, chartSettings: ChartSettings, labelsWidthY: CGFloat, gestureRecognizer: UIGestureRecognizer?, traitCollection: UITraitCollection, highlightLabelOffsetY: CGFloat) -> Chart
     {
         if targetGlucosePoints.isEmpty, xAxisValues.count > 1, let schedule = targetGlucoseSchedule {
 
             // TODO: This only considers one override: pre-meal or an active override. ChartPoint.barsForGlucoseRangeSchedule needs to accept list of overridden ranges.
             let potentialOverride = (preMealOverride?.isActive() ?? false) ? preMealOverride : (scheduleOverride?.isActive() ?? false) ? scheduleOverride : nil
             targetGlucosePoints = ChartPoint.barsForGlucoseRangeSchedule(schedule, unit: glucoseUnit, xAxisValues: xAxisValues, considering: potentialOverride)
-
-            var displayedScheduleOverride = scheduleOverride
-            if let preMealOverride = preMealOverride, preMealOverride.isActive() {
-                preMealOverrideDurationPoints = ChartPoint.pointsForGlucoseRangeScheduleOverride(preMealOverride, unit: glucoseUnit, xAxisValues: xAxisValues)
-
-                if displayedScheduleOverride != nil {
-                    if displayedScheduleOverride!.scheduledEndDate > preMealOverride.scheduledEndDate {
-                        let start = max(displayedScheduleOverride!.startDate, preMealOverride.scheduledEndDate)
-                        displayedScheduleOverride!.scheduledInterval = DateInterval(start: start, end: displayedScheduleOverride!.scheduledEndDate)
-                    } else {
-                        displayedScheduleOverride = nil
-                    }
-                }
-            } else {
-                preMealOverrideDurationPoints = []
-            }
-
-            if let override = displayedScheduleOverride, override.isActive() || override.startDate > Date() {
-                targetOverrideDurationPoints = ChartPoint.pointsForGlucoseRangeScheduleOverride(override, unit: glucoseUnit, xAxisValues: xAxisValues)
-            } else {
-                targetOverrideDurationPoints = []
-            }
         }
         
         let yAxisValues = determineYAxisValues(axisLabelSettings: axisLabelSettings)
@@ -139,7 +107,7 @@ extension PredictedGlucoseChart {
 
         // The glucose targets
         let targetFill = colors.glucoseTint.withAlphaComponent(0.2)
-        let overrideFill: UIColor = colors.glucoseTint.withAlphaComponent(0.45)
+        let overrideFill: UIColor = colors.presetTint.withAlphaComponent(0.6)
         let fills =
             targetGlucosePoints.map {
                 if $0.isOverride {
@@ -153,17 +121,7 @@ extension PredictedGlucoseChart {
                         fillColor: targetFill,
                         createContainerPoints: false)
                 }
-            } + [
-                ChartPointsFill(
-                    chartPoints: preMealOverrideDurationPoints,
-                    fillColor: overrideFill,
-                    createContainerPoints: false
-                ),
-                ChartPointsFill(
-                    chartPoints: targetOverrideDurationPoints,
-                    fillColor: overrideFill,
-                    createContainerPoints: false
-                )]
+            }
         
         let targetsLayer = ChartPointsFillsLayer(
             xAxis: xAxisLayer.axis,
@@ -176,24 +134,19 @@ extension PredictedGlucoseChart {
 
         let pointColor = self.pointColor(glucoseTint: colors.glucoseTint)
 
-        // One layer per colour, in first-seen order
-        var pointsByColor: [(color: UIColor, points: [ChartPoint])] = []
-        for point in glucosePoints {
-            let color = pointColor(point)
-            if let index = pointsByColor.firstIndex(where: { $0.color == color }) {
-                pointsByColor[index].points.append(point)
-            } else {
-                pointsByColor.append((color, [point]))
-            }
-        }
-        let circles: [ChartLayer?] = pointsByColor.map {
-            ChartPointsScatterCirclesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: $0.points, displayDelay: 0, itemSize: CGSize(width: 4, height: 4), itemFillColor: $0.color, optimized: true)
-        }
+        let circles = GlucoseHistoryLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: glucosePoints, displayDelay: 0, itemSize: CGSize(width: 4, height: 4), currentItemSize: CGSize(width: 8, height: 8), itemFillColor: colors.glucoseTint, pointColor: pointColor)
 
         var alternatePrediction: ChartLayer?
 
         if let altPoints = alternatePredictedGlucosePoints, altPoints.count > 1 {
             alternatePrediction = predictionLayer(points: altPoints, color: pointColor, width: 2, xAxisLayer: xAxisLayer, yAxisLayer: yAxisLayer)
+        }
+
+        var guardPrediction: ChartLayer?
+
+        if let guardPoints = guardPredictedGlucosePoints, guardPoints.count > 1 {
+            let lineModel = ChartLineModel(chartPoints: guardPoints, lineColor: colors.glucoseTint, lineWidth: 1.5, animDuration: 0.0001, animDelay: 0, dashPattern: [2, 3])
+            guardPrediction = ChartPointsLineLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, lineModels: [lineModel])
         }
 
         var prediction: ChartLayer?
@@ -212,19 +165,24 @@ extension PredictedGlucoseChart {
                 chartPoints: glucosePoints + (alternatePredictedGlucosePoints ?? predictedGlucosePoints),
                 tintColor: colors.glucoseTint,
                 pointColor: pointColor,
+                backgroundColor: colors.background,
+                highlightLabelOffsetY: highlightLabelOffsetY,
                 gestureRecognizer: gestureRecognizer
             )
         }
 
         let layers: [ChartLayer?] = [
             gridLayer,
+            nowLineLayer(xAxisLayer: xAxisLayer, yAxisLayer: yAxisLayer, color: colors.glucoseTint),
             targetsLayer,
             xAxisLayer,
             yAxisLayer,
             glucoseChartCache?.highlightLayer,
+            guardPrediction,
             prediction,
-            alternatePrediction
-        ] + circles
+            alternatePrediction,
+            circles
+        ]
 
         return Chart(
             frame: frame,
@@ -240,7 +198,7 @@ extension PredictedGlucoseChart {
             return { _ in glucoseTint }
         }
         let unit = glucoseUnit
-        return { point in glucoseColor(HKQuantity(unit: unit, doubleValue: point.y.scalar)) }
+        return { point in glucoseColor(LoopQuantity(unit: unit, doubleValue: point.y.scalar)) }
     }
 
     /// A dashed prediction line, each stretch in the colour of its later point.
@@ -253,8 +211,7 @@ extension PredictedGlucoseChart {
 
     private func determineYAxisValues(axisLabelSettings: ChartLabelSettings? = nil) -> [ChartAxisValue] {
         let points = [
-            glucosePoints, predictedGlucosePoints,
-            preMealOverrideDurationPoints, targetOverrideDurationPoints,
+            glucosePoints, predictedGlucosePoints, guardPredictedGlucosePoints ?? [],
             targetGlucosePoints.flatMap { $0.points },
             glucoseDisplayRangePoints
         ].flatMap { $0 }
@@ -265,7 +222,11 @@ extension PredictedGlucoseChart {
         } else {
             axisValueGenerator = { ChartAxisValueDouble($0) }
         }
-        
+
+        if let fixed = fixedYAxisValues(axisValueGenerator: axisValueGenerator) {
+            return fixed
+        }
+
         let yAxisValues = ChartAxisValuesStaticGenerator.generateYAxisValuesUsingLinearSegmentStep(chartPoints: points,
             minSegmentCount: 2,
             maxSegmentCount: maxYAxisSegmentCount,
@@ -291,12 +252,16 @@ extension PredictedGlucoseChart {
     public func setAlternatePredictedGlucoseValues(_ glucoseValues: [GlucoseValue]) {
         alternatePredictedGlucosePoints = glucosePointsFromValues(glucoseValues)
     }
+
+    public func setGuardPredictedGlucoseValues(_ glucoseValues: [GlucoseValue]) {
+        guardPredictedGlucosePoints = glucosePointsFromValues(clampPredictedGlucoseValues(glucoseValues))
+    }
 }
 
 
 // MARK: - Clamping the predicted glucose values
 extension PredictedGlucoseChart {
-    var chartMaximumValue: HKQuantity? {
+    var chartMaximumValue: LoopQuantity? {
         guard let glucosePointMaximum = glucosePoints.max(by: { point1, point2 in point1.y.scalar < point2.y.scalar }) else {
             return nil
         }
@@ -306,13 +271,13 @@ extension PredictedGlucoseChart {
         if let maxYAxisValue = yAxisValues.last,
             maxYAxisValue.scalar > glucosePointMaximum.y.scalar
         {
-            return HKQuantity(unit: glucoseUnit, doubleValue: maxYAxisValue.scalar)
+            return LoopQuantity(unit: glucoseUnit, doubleValue: maxYAxisValue.scalar)
         }
         
-        return HKQuantity(unit: glucoseUnit, doubleValue: glucosePointMaximum.y.scalar)
+        return LoopQuantity(unit: glucoseUnit, doubleValue: glucosePointMaximum.y.scalar)
     }
         
-    var chartMinimumValue: HKQuantity? {
+    var chartMinimumValue: LoopQuantity? {
         guard let glucosePointMinimum = glucosePoints.min(by: { point1, point2 in point1.y.scalar < point2.y.scalar }) else {
             return nil
         }
@@ -322,10 +287,10 @@ extension PredictedGlucoseChart {
         if let minYAxisValue = yAxisValues.first,
             minYAxisValue.scalar < glucosePointMinimum.y.scalar
         {
-            return HKQuantity(unit: glucoseUnit, doubleValue: minYAxisValue.scalar)
+            return LoopQuantity(unit: glucoseUnit, doubleValue: minYAxisValue.scalar)
         }
         
-        return HKQuantity(unit: glucoseUnit, doubleValue: glucosePointMinimum.y.scalar)
+        return LoopQuantity(unit: glucoseUnit, doubleValue: glucosePointMinimum.y.scalar)
     }
     
     func clampPredictedGlucoseValues(_ glucoseValues: [GlucoseValue]) -> [GlucoseValue] {
@@ -348,12 +313,12 @@ extension PredictedGlucoseChart {
         }
     }
     
-    var chartedGlucoseValueMinimum: HKQuantity? {
+    var chartedGlucoseValueMinimum: LoopQuantity? {
         guard let glucosePointMinimum = glucosePoints.min(by: { point1, point2 in point1.y.scalar < point2.y.scalar }) else {
             return nil
         }
         
-        return HKQuantity(unit: glucoseUnit, doubleValue: glucosePointMinimum.y.scalar)
+        return LoopQuantity(unit: glucoseUnit, doubleValue: glucosePointMinimum.y.scalar)
     }
     
     func glucoseValueBelowSoftBoundsMinimum() -> Bool {
@@ -367,12 +332,12 @@ extension PredictedGlucoseChart {
     }
     
     public struct PredictedGlucoseBounds {
-        var minimum: HKQuantity
-        var maximum: HKQuantity
+        var minimum: LoopQuantity
+        var maximum: LoopQuantity
         
         public static var `default`: PredictedGlucoseBounds {
-            return PredictedGlucoseBounds(minimum: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 40),
-                                          maximum: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 400))
+            return PredictedGlucoseBounds(minimum: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 40),
+                                          maximum: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 400))
         }
     }
 }

@@ -13,7 +13,7 @@ import LoopKitUI
 import MockKit
 
 
-extension MockPumpManager: PumpManagerUI {
+extension MockPumpManager: @retroactive PumpManagerUI {
     
     private var appName: String {
         return Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as! String
@@ -76,7 +76,7 @@ public enum MockPumpStatusBadge: DeviceStatusBadge {
 
 // MARK: - PumpStatusIndicator
 extension MockPumpManager {
-    public var pumpStatusHighlight: DeviceStatusHighlight? {
+    public var pumpStatusHighlight: PumpStatusHighlight? {
         return buildPumpStatusHighlight(for: state)
     }
 

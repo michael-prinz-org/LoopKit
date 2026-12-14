@@ -13,8 +13,8 @@ import HealthKit
 class NewGlucoseSampleTests: XCTestCase {
     func testQuantitySample() {
         let date = Date()
-        let quantity = HKQuantity(unit: .milligramsPerDeciliter, doubleValue: 145.3)
-        let trendRate = HKQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: 1.1)
+        let quantity = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 145.3)
+        let trendRate = LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: 1.1)
         let device = HKDevice(name: "Device Name",
                               manufacturer: "Device Manufacturer",
                               model: "Device Model",
@@ -36,7 +36,7 @@ class NewGlucoseSampleTests: XCTestCase {
                                                 device: device)
         let quantitySample = newGlucoseSample.quantitySample
         XCTAssertEqual(quantitySample.quantityType, HealthKitSampleStore.glucoseType)
-        XCTAssertEqual(quantitySample.quantity, quantity)
+        XCTAssertEqual(quantitySample.quantity, quantity.hkQuantity)
         XCTAssertEqual(quantitySample.startDate, date)
         XCTAssertEqual(quantitySample.endDate, date)
         XCTAssertEqual(quantitySample.device, device)
@@ -47,5 +47,13 @@ class NewGlucoseSampleTests: XCTestCase {
         XCTAssertEqual(quantitySample.metadata?[MetadataKeyGlucoseTrendRateValue] as? Double, 1.1)
         XCTAssertNil(quantitySample.metadata?[MetadataKeyGlucoseIsDisplayOnly])
         XCTAssertEqual(quantitySample.metadata?[HKMetadataKeyWasUserEntered] as? Bool, true)
+        XCTAssertNil(quantitySample.metadata?[MetadataKeyGlucoseIsBackfill])
+    }
+
+    func testBackfill() {
+        let sample = NewGlucoseSample(date: Date(), quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 100), condition: nil, trend: nil, trendRate: nil, isDisplayOnly: false, wasUserEntered: false, syncIdentifier: "id", isBackfill: true)
+        XCTAssertEqual(sample.quantitySample.metadata?[MetadataKeyGlucoseIsBackfill] as? Bool, true)
+        XCTAssertTrue(sample.quantitySample.isBackfill)
+        XCTAssertEqual(NewGlucoseSample(rawValue: sample.rawValue)?.isBackfill, true)
     }
 }

@@ -7,7 +7,6 @@
 //
 
 import SwiftUI
-import HealthKit
 import LoopKit
 
 
@@ -22,10 +21,11 @@ public struct FractionalQuantityPicker: View {
     }
 
     @Environment(\.guidanceColors) var guidanceColors
+    @Environment(\.locale) private var locale
     @Binding var whole: Double
     @Binding var fraction: Double
-    var unit: HKUnit
-    var guardrail: Guardrail<HKQuantity>
+    var unit: LoopUnit
+    var guardrail: Guardrail<LoopQuantity>
     var selectableWholeValues: [Double]
     var fractionalValuesByWhole: [Double: [Double]]
     var usageContext: UsageContext
@@ -33,24 +33,20 @@ public struct FractionalQuantityPicker: View {
     /// The maximum number of decimal places supported by the picker.
     private static var maximumSupportedPrecision: Int { 3 }
 
-    private static let wholeFormatter: NumberFormatter = {
+    private var wholeFormatter: NumberFormatter {
         let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
         formatter.minimumIntegerDigits = 1
         formatter.maximumFractionDigits = 0
         return formatter
-    }()
-
-    private static let fractionalFormatter: NumberFormatter = {
-        let formatter = NumberFormatter()
-        formatter.decimalSeparator = ""
-        formatter.maximumIntegerDigits = 0
-        return formatter
-    }()
+    }
 
     public init(
-        value: Binding<HKQuantity>,
-        unit: HKUnit,
-        guardrail: Guardrail<HKQuantity>,
+        value: Binding<LoopQuantity>,
+        unit: LoopUnit,
+        guardrail: Guardrail<LoopQuantity>,
         selectableValues: [Double],
         usageContext: UsageContext = .independent
     ) {
@@ -69,7 +65,7 @@ public struct FractionalQuantityPicker: View {
                 let newFractionValue = Self.matchingFraction(for: doubleValue.wrappedValue.fraction, from: fractionalValuesByWhole[newWholeValue] ?? [0.0])
                 let newDoubleValue = newWholeValue + newFractionValue
                 let maxValue = guardrail.absoluteBounds.upperBound.doubleValue(for: unit)
-                doubleValue.wrappedValue = min(newDoubleValue, maxValue)
+                doubleValue.wrappedValue = unit.roundForPicker(value: min(newDoubleValue, maxValue))
             }
         )
         self._fraction = Binding(
@@ -77,7 +73,7 @@ public struct FractionalQuantityPicker: View {
             set: { newFractionValue in
                 let newDoubleValue = doubleValue.wrappedValue.whole + newFractionValue
                 let minValue = guardrail.absoluteBounds.lowerBound.doubleValue(for: unit)
-                doubleValue.wrappedValue = max(newDoubleValue, minValue)
+                doubleValue.wrappedValue = unit.roundForPicker(value: max(newDoubleValue, minValue))
             }
         )
         self.unit = unit
@@ -100,50 +96,50 @@ public struct FractionalQuantityPicker: View {
             body(availableWidth: availableWidth)
         case .independent:
             GeometryReader { geometry in
-                HStack {
-                    Spacer()
-                    self.body(availableWidth: geometry.size.width)
-                    Spacer()
-                }
+                self.body(availableWidth: geometry.size.width)
             }
             .frame(height: 216)
         }
     }
 
     func body(availableWidth: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            QuantityPicker(
-                value: $whole.withUnit(unit),
-                unit: unit,
-                selectableValues: selectableWholeValues,
-                formatter: Self.wholeFormatter,
-                isUnitLabelVisible: false,
-                colorForValue: colorForWhole
-            )
-            .frame(width: availableWidth / 3)
-            .overlay(
-                Text(separator)
-                    .foregroundColor(Color(.secondaryLabel))
-                    .offset(x: spacing + separatorWidth),
-                alignment: .trailing
-            )
-            .padding(.leading, usageContext == .independent ? unitLabelWidth + spacing : 0)
-            .padding(.trailing, spacing + separatorWidth + spacing)
-            .clipped()
-            .compositingGroup()
+        HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                QuantityPicker(
+                    value: $whole.withUnit(unit),
+                    unit: unit,
+                    selectableValues: selectableWholeValues,
+                    formatter: wholeFormatter,
+                    isUnitLabelVisible: false,
+                    colorForValue: colorForWhole
+                )
+                .clipped()
+                .compositingGroup()
 
-            QuantityPicker(
-                value: $fraction.withUnit(unit),
-                unit: unit,
-                selectableValues: fractionalValuesByWhole[whole] ?? [0.0],
-                formatter: fractionalFormatter,
-                colorForValue: colorForFraction
-            )
-            .frame(width: availableWidth / 3)
-            .padding(.trailing, spacing + unitLabelWidth)
-            .clipped()
-            .compositingGroup()
+                Text(separator)
+                    .font(.title)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                QuantityPicker(
+                    value: $fraction.withUnit(unit),
+                    unit: unit,
+                    selectableValues: fractionalValuesByWhole[whole] ?? [0.0],
+                    formatter: fractionalFormatter,
+                    isUnitLabelVisible: false,
+                    colorForValue: colorForFraction
+                )
+                .clipped()
+                .compositingGroup()
+            }
+            // The components form one number, including in right-to-left interfaces.
+            .environment(\.layoutDirection, .leftToRight)
+
+            Text(unit.shortLocalizedUnitString(locale: locale))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
         }
+        .frame(width: availableWidth)
     }
 
     private func colorForWhole(_ whole: Double) -> Color {
@@ -151,7 +147,7 @@ public struct FractionalQuantityPicker: View {
 
         let fractionIfWholeSelected = Self.matchingFraction(for: fraction, from: fractionalValuesByWhole[whole] ?? [0.0])
         let valueIfWholeSelected = whole + fractionIfWholeSelected
-        let quantityIfWholeSelected = HKQuantity(unit: unit, doubleValue: valueIfWholeSelected)
+        let quantityIfWholeSelected = LoopQuantity(unit: unit, doubleValue: valueIfWholeSelected)
         return guardrail.color(for: quantityIfWholeSelected, guidanceColors: guidanceColors)
     }
 
@@ -159,40 +155,24 @@ public struct FractionalQuantityPicker: View {
         assert(fraction.fraction == fraction)
 
         let valueIfFractionSelected = whole + fraction
-        let quantityIfFractionSelected = HKQuantity(unit: unit, doubleValue: valueIfFractionSelected)
+        let quantityIfFractionSelected = LoopQuantity(unit: unit, doubleValue: valueIfFractionSelected)
         return guardrail.color(for: quantityIfFractionSelected, guidanceColors: guidanceColors)
     }
 
     private var fractionalFormatter: NumberFormatter {
-        // Mutate the shared instance to avoid extra allocations.
-        Self.fractionalFormatter.minimumFractionDigits = (fractionalValuesByWhole[whole] ?? [0.0])
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.decimalSeparator = ""
+        formatter.maximumIntegerDigits = 0
+        formatter.minimumFractionDigits = (fractionalValuesByWhole[whole] ?? [0.0])
             .lazy
             .map { Decimal($0) }
             .deltaScale(boundedBy: Self.maximumSupportedPrecision)
-        return Self.fractionalFormatter
+        return formatter
     }
 
-    var separator: String { "." }
-
-    var separatorWidth: CGFloat {
-        let attributedSeparator = NSAttributedString(
-            string: separator,
-            attributes: [.font: UIFont.preferredFont(forTextStyle: .body)]
-        )
-
-        return attributedSeparator.size().width
-    }
-
-    var spacing: CGFloat { 4 }
-
-    var unitLabelWidth: CGFloat {
-        let attributedUnitString = NSAttributedString(
-            string: unit.shortLocalizedUnitString(),
-            attributes: [.font: UIFont.preferredFont(forTextStyle: .body)]
-        )
-
-        return attributedUnitString.size().width
-    }
+    var separator: String { wholeFormatter.decimalSeparator }
 }
 
 fileprivate extension FloatingPoint {

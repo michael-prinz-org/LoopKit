@@ -7,6 +7,8 @@
 //
 
 import XCTest
+import HealthKit
+
 @testable import LoopKit
 
 extension TimeZone {
@@ -49,7 +51,7 @@ class TemporaryScheduleOverrideTests: XCTestCase {
     private func basalUpOverride(start: String, end: String) -> TemporaryScheduleOverride {
         return TemporaryScheduleOverride(
             context: .custom,
-            settings: TemporaryScheduleOverrideSettings(
+            settings: TemporaryPresetSettings(
                 unit: .milligramsPerDeciliter,
                 targetRange: nil,
                 insulinNeedsScaleFactor: 1.5
@@ -202,7 +204,7 @@ class TemporaryScheduleOverrideTests: XCTestCase {
     }
     
     func testDurationIsInfinite() {
-        let tempOverride = TemporaryScheduleOverride(context: .legacyWorkout,
+        let tempOverride = TemporaryScheduleOverride(context: .custom,
                                                      settings: .init(unit: .milligramsPerDeciliter, targetRange: DoubleRange(minValue: 120, maxValue: 150)),
                                                      startDate: Date(),
                                                      duration: .indefinite,
@@ -211,44 +213,13 @@ class TemporaryScheduleOverrideTests: XCTestCase {
         XCTAssertTrue(tempOverride.duration.isInfinite)
     }
 
-    func testOverrideScheduleAnnotatingReservoirSplitsDose() {
-        let schedule = BasalRateSchedule(dailyItems: [
-            RepeatingScheduleValue(startTime: 0, value: 0.225),
-            RepeatingScheduleValue(startTime: 3600.0, value: 0.18000000000000002),
-            RepeatingScheduleValue(startTime: 10800.0, value: 0.135),
-            RepeatingScheduleValue(startTime: 12689.855275034904, value: 0.15),
-            RepeatingScheduleValue(startTime: 21600.0, value: 0.2),
-            RepeatingScheduleValue(startTime: 32400.0, value: 0.2),
-            RepeatingScheduleValue(startTime: 50400.0, value: 0.2),
-            RepeatingScheduleValue(startTime: 52403.79680299759, value: 0.16000000000000003),
-            RepeatingScheduleValue(startTime: 63743.58014559746, value: 0.2),
-            RepeatingScheduleValue(startTime: 63743.58014583588, value: 0.16000000000000003),
-            RepeatingScheduleValue(startTime: 69968.05249071121, value: 0.2),
-            RepeatingScheduleValue(startTime: 69968.05249094963, value: 0.18000000000000002),
-            RepeatingScheduleValue(startTime: 79200.0, value: 0.225),
-        ])!
-
-        let dose = DoseEntry(
-            type: .tempBasal,
-            startDate: date(at: "19:25"),
-            endDate: date(at: "19:30"),
-            value: 0.8,
-            unit: .units
-        )
-
-        let annotated = [dose].annotated(with: schedule)
-
-        XCTAssertEqual(3, annotated.count)
-        XCTAssertEqual(dose.programmedUnits, annotated.map { $0.unitsInDeliverableIncrements }.reduce(0, +))
-    }
-
     // MARK: - Target range tests
 
     func testActiveTargetRangeOverride() {
         let overrideRange = DoubleRange(minValue: 120, maxValue: 140)
         let overrideStart = Date()
         let overrideDuration = TimeInterval(hours: 4)
-        let settings = TemporaryScheduleOverrideSettings(unit: .milligramsPerDeciliter, targetRange: overrideRange)
+        let settings = TemporaryPresetSettings(unit: .milligramsPerDeciliter, targetRange: overrideRange)
         let override = TemporaryScheduleOverride(context: .custom, settings: settings, startDate: overrideStart, duration: .finite(overrideDuration), enactTrigger: .local, syncIdentifier: UUID())
         let normalRange = DoubleRange(minValue: 95, maxValue: 105)
         let rangeSchedule = GlucoseRangeSchedule(unit: .milligramsPerDeciliter, dailyItems: [RepeatingScheduleValue(startTime: 0, value: normalRange)])!.applyingOverride(override)
@@ -263,7 +234,7 @@ class TemporaryScheduleOverrideTests: XCTestCase {
         let overrideRange = DoubleRange(minValue: 120, maxValue: 140)
         let overrideStart = Date() + .hours(2)
         let overrideDuration = TimeInterval(hours: 4)
-        let settings = TemporaryScheduleOverrideSettings(unit: .milligramsPerDeciliter, targetRange: overrideRange)
+        let settings = TemporaryPresetSettings(unit: .milligramsPerDeciliter, targetRange: overrideRange)
         let futureOverride = TemporaryScheduleOverride(context: .custom, settings: settings, startDate: overrideStart, duration: .finite(overrideDuration), enactTrigger: .local, syncIdentifier: UUID())
         let normalRange = DoubleRange(minValue: 95, maxValue: 105)
         let rangeSchedule = GlucoseRangeSchedule(unit: .milligramsPerDeciliter, dailyItems: [RepeatingScheduleValue(startTime: 0, value: normalRange)])!.applyingOverride(futureOverride)
@@ -272,6 +243,395 @@ class TemporaryScheduleOverrideTests: XCTestCase {
         XCTAssertEqual(rangeSchedule.value(at: overrideStart), overrideRange)
         XCTAssertEqual(rangeSchedule.value(at: overrideStart + overrideDuration), overrideRange)
         XCTAssertEqual(rangeSchedule.value(at: overrideStart + overrideDuration + .hours(2)), overrideRange)
+    }
+
+    func testTimelineCarbRatioApplication() {
+        let timeline: [AbsoluteScheduleValue<Double>] = [
+            AbsoluteScheduleValue(startDate: .t(1) , endDate: .t(2), value: 10),
+            AbsoluteScheduleValue(startDate: .t(2) , endDate: .t(3), value: 12),
+            AbsoluteScheduleValue(startDate: .t(3) , endDate: .t(4), value: 15),
+            AbsoluteScheduleValue(startDate: .t(4) , endDate: .t(5), value: 10),
+        ]
+
+        let overrides: [TemporaryScheduleOverride] = [
+            .custom(scale: 0.5, start: .t(2.5), end: .t(3.5)),
+            .custom(scale: 0.2, start: .t(4.5), end: .t(5))
+        ]
+
+        let applied = overrides.applyCarbRatio(over: timeline)
+
+        let times = applied.map { $0.startDate }
+        let expectedTimes: [Date] = [.t(1), .t(2), .t(2.5), .t(3), .t(3.5), .t(4), .t(4.5)]
+        XCTAssertEqual(expectedTimes, times)
+
+        let values = applied.map { $0.value }
+        let expectedValues: [Double] = [10, 12, 24, 30, 15, 10, 50]
+        XCTAssertEqual(expectedValues, values)
+    }
+
+    func testTimelineSensitivityApplicationOverrideCoveringEntireFirstSegment() {
+        let testingDateFormatter = DateFormatter.descriptionFormatter
+
+        func d(_ input: String) -> Date {
+            return testingDateFormatter.date(from: input)!
+        }
+
+        let timeline: [AbsoluteScheduleValue<Double>] = [
+            AbsoluteScheduleValue(startDate: d("2025-09-10 00:05:00 +0000") , endDate: d("2025-09-10 05:00:00 +0000"), value: 55),
+            AbsoluteScheduleValue(startDate: d("2025-09-10 05:00:00 +0000") , endDate: d("2025-09-10 14:00:00 +0000"), value: 45),
+            AbsoluteScheduleValue(startDate: d("2025-09-10 14:00:00 +0000") , endDate: d("2025-09-11 02:10:00 +0000"), value: 45),
+        ]
+
+        let overrides: [TemporaryScheduleOverride] = [
+            .custom(scale: 0.1, start: d("2025-07-22 21:35:24 +0000"), end: d("2025-09-10 18:59:54 +0000")),
+            .custom(scale: 0.2, start: d("2025-09-10 18:59:54 +0000"), end: d("2025-09-10 19:00:39 +0000"))
+        ]
+
+        let applied = overrides.applySensitivity(over: timeline)
+
+        XCTAssertEqual(5, applied.count)
+
+        XCTAssertEqual(d("2025-09-10 00:05:00 +0000"), applied[0].startDate)
+        XCTAssertEqual(d("2025-09-10 05:00:00 +0000"), applied[0].endDate)
+        XCTAssertEqual(550, applied[0].value)
+
+        XCTAssertEqual(d("2025-09-10 05:00:00 +0000"), applied[1].startDate)
+        XCTAssertEqual(d("2025-09-10 14:00:00 +0000"), applied[1].endDate)
+        XCTAssertEqual(450, applied[1].value)
+
+        XCTAssertEqual(d("2025-09-10 14:00:00 +0000"), applied[2].startDate)
+        XCTAssertEqual(d("2025-09-10 18:59:54 +0000"), applied[2].endDate)
+        XCTAssertEqual(450, applied[2].value)
+
+        XCTAssertEqual(d("2025-09-10 18:59:54 +0000"), applied[3].startDate)
+        XCTAssertEqual(d("2025-09-10 19:00:39 +0000"), applied[3].endDate)
+        XCTAssertEqual(225, applied[3].value)
+
+        XCTAssertEqual(d("2025-09-10 19:00:39 +0000"), applied[4].startDate)
+        XCTAssertEqual(d("2025-09-11 02:10:00 +0000"), applied[4].endDate)
+        XCTAssertEqual(45, applied[4].value)
+    }
+
+    func testDeletedOverridesShouldBeIgnored() {
+        let timeline = [
+            AbsoluteScheduleValue(startDate: .t(0) , endDate: .t(24), value: 50.0),
+        ]
+
+        let overrides: [TemporaryScheduleOverride] = [
+            TemporaryScheduleOverride(
+                context: .custom,
+                settings: TemporaryPresetSettings(targetRange: nil, insulinNeedsScaleFactor: 0.5),
+                startDate: .t(-200),
+                duration: .indefinite,
+                enactTrigger: .local,
+                syncIdentifier: UUID(),
+                actualEnd: .deleted
+            ),
+            TemporaryScheduleOverride(
+                context: .custom,
+                settings: TemporaryPresetSettings(targetRange: nil, insulinNeedsScaleFactor: 0.5),
+                startDate: .t(-100),
+                duration: .indefinite,
+                enactTrigger: .local,
+                syncIdentifier: UUID(),
+                actualEnd: .deleted
+            ),
+        ]
+
+        let applied = overrides.applySensitivity(over: timeline)
+
+        let times = applied.map { $0.startDate }
+        let expectedTimes: [Date] = [.t(0)]
+        XCTAssertEqual(expectedTimes, times)
+
+        let values = applied.map { $0.value }
+        let expectedValues: [Double] = [50]
+        XCTAssertEqual(expectedValues, values)
+    }
+
+    // Regression for an OOM crash (SIGABRT / swift_abortAllocationFailure) seen
+    // during manual-bolus recommendation while an indefinite-duration override is
+    // active. An indefinite override's `scheduledEndDate` must be the finite
+    // `.distantFuture` sentinel that the setter already uses to mean "indefinite"
+    // -- NOT `startDate + .infinity`. An infinite Date poisons any timeline math
+    // that steps by date (e.g. DailyValueSchedule.between), producing an unbounded
+    // array.
+    func testIndefiniteOverrideScheduledEndDateIsFinite() {
+        let override = TemporaryScheduleOverride(
+            context: .custom,
+            settings: TemporaryPresetSettings(targetRange: nil, insulinNeedsScaleFactor: 1.15),
+            startDate: date(at: "12:00"),
+            duration: .indefinite,
+            enactTrigger: .local,
+            syncIdentifier: UUID()
+        )
+        XCTAssertTrue(override.scheduledEndDate.timeIntervalSinceReferenceDate.isFinite,
+                      "indefinite override scheduledEndDate must be finite")
+        XCTAssertEqual(override.scheduledEndDate, .distantFuture)
+        XCTAssertTrue(override.actualEndDate.timeIntervalSinceReferenceDate.isFinite,
+                      "indefinite override actualEndDate must be finite")
+    }
+
+    // Without the non-finite guard in DailyValueSchedule.between, this call
+    // recurses (24h chunks) forever and exhausts memory -- the proximate cause of
+    // the bolus-recommendation crash. With the guard it returns immediately.
+    func testBasalScheduleBetweenWithNonFiniteEndDoesNotExpand() {
+        let infiniteEnd = Date(timeIntervalSinceReferenceDate: .infinity)
+        let result = basalRateSchedule.between(start: date(at: "12:00"), end: infiniteEnd)
+        XCTAssertTrue(result.isEmpty, "between() with a non-finite end must not expand")
+    }
+
+    func testTimelineSensitivityApplication() {
+        let timeline = [
+            AbsoluteScheduleValue(startDate: .t(1) , endDate: .t(2), value: 50.0),
+            AbsoluteScheduleValue(startDate: .t(2) , endDate: .t(3), value: 75.0),
+            AbsoluteScheduleValue(startDate: .t(3) , endDate: .t(4), value: 25.0),
+            AbsoluteScheduleValue(startDate: .t(4) , endDate: .t(5), value: 100.0),
+        ]
+
+        let overrides: [TemporaryScheduleOverride] = [
+            .custom(scale: 0.5, start: .t(2.5), end: .t(3.5)),
+            .custom(scale: 0.2, start: .t(4.5), end: .t(5))
+        ]
+
+        let applied = overrides.applySensitivity(over: timeline)
+
+        let times = applied.map { $0.startDate }
+        let expectedTimes: [Date] = [.t(1), .t(2), .t(2.5), .t(3), .t(3.5), .t(4), .t(4.5)]
+        XCTAssertEqual(expectedTimes, times)
+
+        let values = applied.map { $0.value }
+        let expectedValues: [Double] = [50, 75, 150, 50, 25, 100, 500]
+        XCTAssertEqual(expectedValues, values)
+    }
+
+    func testTimelineSensitivityApplicationStartingAtSameTime() {
+        let timeline = [
+            AbsoluteScheduleValue(startDate: .t(1) , endDate: .t(2), value: 50.0),
+        ]
+
+        let overrides: [TemporaryScheduleOverride] = [
+            .custom(scale: 0.5, start: .t(1), end: .t(1.5))
+        ]
+
+        let applied = overrides.applySensitivity(over: timeline)
+
+        let times = applied.map { $0.startDate }
+        let expectedTimes: [Date] = [.t(1), .t(1.5)]
+        XCTAssertEqual(expectedTimes, times)
+
+        let values = applied.map { $0.value }
+        let expectedValues: [Double] = [100, 50]
+        XCTAssertEqual(expectedValues, values)
+    }
+
+    func testTimelineSensitivityApplicationEndingAtSameTime() {
+        let timeline = [
+            AbsoluteScheduleValue(startDate: .t(1) , endDate: .t(2), value: 50.0),
+            AbsoluteScheduleValue(startDate: .t(2) , endDate: .t(3), value: 120.0),
+        ]
+
+        let overrides: [TemporaryScheduleOverride] = [
+            .custom(scale: 0.5, start: .t(1.5), end: .t(2))
+        ]
+
+        let applied = overrides.applySensitivity(over: timeline)
+
+        let times = applied.map { $0.startDate }
+        let expectedTimes: [Date] = [.t(1), .t(1.5), .t(2)]
+        XCTAssertEqual(expectedTimes, times)
+
+        let values = applied.map { $0.value }
+        let expectedValues: [Double] = [50, 100, 120]
+        XCTAssertEqual(expectedValues, values)
+    }
+
+    /// An override whose end lands exactly on the end of a timeline entry it is
+    /// active over used to spin forever in `apply(over:transform:)`: the preset
+    /// index never advanced, `start` never advanced, and the loop never broke, so
+    /// it appended a zero-length entry per pass until allocation failed. Seen in
+    /// the field as a crash in `swift_abortAllocationFailure` under
+    /// `Array.append` while recommending a manual bolus -- that path truncates
+    /// the active override to end exactly at the dose time.
+    func testTimelineApplicationWithOverrideEndingExactlyAtEntryEnd() {
+        let timeline = [
+            AbsoluteScheduleValue(startDate: .t(1), endDate: .t(2), value: 50.0),
+            AbsoluteScheduleValue(startDate: .t(2), endDate: .t(3), value: 120.0),
+        ]
+
+        let overrides: [TemporaryScheduleOverride] = [
+            .custom(scale: 0.5, start: .t(1), end: .t(2))
+        ]
+
+        let applied = overrides.applySensitivity(over: timeline)
+
+        XCTAssertEqual([Date.t(1), .t(2)], applied.map { $0.startDate })
+        XCTAssertEqual([Date.t(2), .t(3)], applied.map { $0.endDate })
+        XCTAssertEqual([100.0, 120.0], applied.map { $0.value })
+    }
+
+    /// Same boundary condition on the basal path, which is where the field crash
+    /// was reported (`applyBasal` -> `apply` -> `Array.append`).
+    func testBasalApplicationWithOverrideEndingExactlyAtEntryEnd() {
+        let timeline = [
+            AbsoluteScheduleValue(startDate: .t(1), endDate: .t(2), value: 1.0),
+            AbsoluteScheduleValue(startDate: .t(2), endDate: .t(3), value: 2.0),
+        ]
+
+        let overrides: [TemporaryScheduleOverride] = [
+            .custom(scale: 0.5, start: .t(1), end: .t(2))
+        ]
+
+        let applied = overrides.applyBasal(over: timeline)
+
+        XCTAssertEqual([Date.t(1), .t(2)], applied.map { $0.startDate })
+        XCTAssertEqual([Date.t(2), .t(3)], applied.map { $0.endDate })
+        XCTAssertEqual([0.5, 2.0], applied.map { $0.value })
+    }
+
+    /// The override covers the entry exactly AND is the only entry, so the loop
+    /// reaches `start == entry.endDate == preset.actualEndDate` with nothing
+    /// after it to advance into.
+    func testTimelineApplicationWithOverrideExactlyCoveringSoleEntry() {
+        let timeline = [
+            AbsoluteScheduleValue(startDate: .t(1), endDate: .t(2), value: 50.0),
+        ]
+
+        let overrides: [TemporaryScheduleOverride] = [
+            .custom(scale: 0.5, start: .t(1), end: .t(2))
+        ]
+
+        let applied = overrides.applySensitivity(over: timeline)
+
+        XCTAssertEqual([Date.t(1)], applied.map { $0.startDate })
+        XCTAssertEqual([Date.t(2)], applied.map { $0.endDate })
+        XCTAssertEqual([100.0], applied.map { $0.value })
+    }
+
+    func testTimelineSensitivityApplicationInMiddleOfTimeRange() {
+        let timeline = [
+            AbsoluteScheduleValue(startDate: .t(1) , endDate: .t(3), value: 50.0),
+        ]
+
+        let overrides: [TemporaryScheduleOverride] = [
+            .custom(scale: 0.5, start: .t(1.5), end: .t(2))
+        ]
+
+        let applied = overrides.applySensitivity(over: timeline)
+
+        let times = applied.map { $0.startDate }
+        let expectedTimes: [Date] = [.t(1), .t(1.5), .t(2)]
+        XCTAssertEqual(expectedTimes, times)
+
+        let values = applied.map { $0.value }
+        let expectedValues: [Double] = [50, 100, 50]
+        XCTAssertEqual(expectedValues, values)
+    }
+
+    func testTargetOverride() {
+        let scheduledRange = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 100)...LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 110)
+        let overrideRange = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 80)...LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 90)
+
+        let timeline = [
+            AbsoluteScheduleValue(
+                startDate: .t(0),
+                endDate: .t(4),
+                value: scheduledRange
+            ),
+        ]
+
+        var overrides: [TemporaryScheduleOverride] = [
+            .init(
+                context: .preMeal,
+                settings: .init(targetRange: overrideRange),
+                startDate: .t(2),
+                duration: .finite(.hours(1)),
+                enactTrigger: .local,
+                syncIdentifier: UUID()
+            )
+        ]
+
+        // Test override in future
+        var applied = overrides.applyTarget(over: timeline, at: .t(0))
+
+        var times = applied.map { $0.startDate }
+        var expectedTimes: [Date] = [.t(0), .t(2)]
+        XCTAssertEqual(expectedTimes, times)
+        XCTAssertEqual(.t(4), applied.last!.endDate)
+
+        var values = applied.map { $0.value }
+        var expectedValues: [ClosedRange<LoopQuantity>] = [
+            scheduledRange,
+            overrideRange
+        ]
+        XCTAssertEqual(expectedValues, values)
+
+        // Test override currently running
+        applied = overrides.applyTarget(over: timeline, at: .t(2.5))
+
+        times = applied.map { $0.startDate }
+        expectedTimes = [.t(0), .t(2)]
+        XCTAssertEqual(expectedTimes, times)
+        XCTAssertEqual(.t(4), applied.last!.endDate)
+
+        values = applied.map { $0.value }
+        expectedValues = [
+            scheduledRange,
+            overrideRange
+        ]
+        XCTAssertEqual(expectedValues, values)
+
+        // Test override expired
+        applied = overrides.applyTarget(over: timeline, at: .t(3.5))
+
+        times = applied.map { $0.startDate }
+        expectedTimes = [.t(0)]
+        XCTAssertEqual(expectedTimes, times)
+        XCTAssertEqual(.t(4), applied.last!.endDate)
+
+        values = applied.map { $0.value }
+        expectedValues = [
+            scheduledRange
+        ]
+        XCTAssertEqual(expectedValues, values)
+
+        // Test override canceled 30 minutes after start (at 2.5 hours)
+        overrides[0].actualEnd = .early(.t(2.5))
+        applied = overrides.applyTarget(over: timeline, at: .t(2.8))
+
+        times = applied.map { $0.startDate }
+        XCTAssertEqual([.t(0)], times)
+        XCTAssertEqual(.t(4), applied.last!.endDate)
+
+        values = applied.map { $0.value }
+        XCTAssertEqual([scheduledRange], values)
+    }
+
+}
+
+extension Date {
+    static func t(_ hours: Double) -> Date {
+        return .init(timeIntervalSince1970: .hours(hours))
+    }
+}
+
+extension TemporaryScheduleOverride {
+    static func custom(scale: Double? = nil, target: ClosedRange<Double>? = nil, start: Date, end: Date?) -> TemporaryScheduleOverride {
+        let targetRange = target.map {
+            ClosedRange(uncheckedBounds: (
+                lower: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: $0.lowerBound),
+                upper: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: $0.upperBound)))
+        }
+        let settings = TemporaryPresetSettings(targetRange: targetRange, insulinNeedsScaleFactor: scale)
+        let duration: TimeInterval? = end.map { $0.timeIntervalSince(start) }
+        return TemporaryScheduleOverride(
+            context: .custom,
+            settings: settings,
+            startDate: start,
+            duration: duration != nil ? .finite(duration!) : .indefinite,
+            enactTrigger: .local,
+            syncIdentifier: UUID()
+        )
     }
 }
 
@@ -285,20 +645,11 @@ class TemporaryScheduleOverrideContextCodableTests: XCTestCase {
         )
     }
 
-    func testCodableLegacyWorkout() throws {
-        try assertTemporaryScheduleOverrideContextCodable(.legacyWorkout, encodesJSON: """
-{
-  "context" : "legacyWorkout"
-}
-"""
-        )
-    }
-
     func testCodablePreset() throws {
-        let preset = TemporaryScheduleOverridePreset(id: UUID(uuidString: "238E41EA-9576-4981-A1A4-51E10228584F")!,
+        let preset = TemporaryPreset(id: "238E41EA-9576-4981-A1A4-51E10228584F",
                                                      symbol: "🚀",
                                                      name: "Rocket",
-                                                     settings: TemporaryScheduleOverrideSettings(unit: .milligramsPerDeciliter,
+                                                     settings: TemporaryPresetSettings(unit: .milligramsPerDeciliter,
                                                                                                  targetRange: DoubleRange(minValue: 90, maxValue: 100)),
                                                      duration: .indefinite)
         try assertTemporaryScheduleOverrideContextCodable(.preset(preset), encodesJSON: """
@@ -309,13 +660,18 @@ class TemporaryScheduleOverrideContextCodableTests: XCTestCase {
         "duration" : "indefinite",
         "id" : "238E41EA-9576-4981-A1A4-51E10228584F",
         "name" : "Rocket",
+        "repeatOptions" : 0,
         "settings" : {
           "targetRangeInMgdl" : {
             "maxValue" : 100,
             "minValue" : 90
           }
         },
-        "symbol" : "🚀"
+        "symbol" : {
+          "symbolType" : "emoji",
+          "tint" : null,
+          "value" : "🚀"
+        }
       }
     }
   }
@@ -513,3 +869,15 @@ class TemporaryOverrideEndCodableTests: XCTestCase {
         let end: End
     }
 }
+
+extension LoopQuantity {
+    static func glucose(value: Double) -> LoopQuantity {
+        return .init(unit: .milligramsPerDeciliter, doubleValue: value)
+    }
+
+    static func carbs(value: Double) -> LoopQuantity {
+        return .init(unit: .gram, doubleValue: value)
+    }
+
+}
+

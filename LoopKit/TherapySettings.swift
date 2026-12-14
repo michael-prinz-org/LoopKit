@@ -14,7 +14,7 @@ public struct TherapySettings: Equatable {
 
     public var correctionRangeOverrides: CorrectionRangeOverrides?
 
-    public var overridePresets: [TemporaryScheduleOverridePreset]?
+    public var overridePresets: [TemporaryPreset]?
 
     public var maximumBasalRatePerHour: Double?
 
@@ -30,6 +30,15 @@ public struct TherapySettings: Equatable {
     
     public var defaultRapidActingModel: ExponentialInsulinModelPreset?
 
+    /// Every profile with Default first, or nil when these settings carry no profiles.
+    public var therapyProfiles: [TherapyProfile]?
+
+    /// The profile the schedules belong to; nil means Default.
+    public var activeProfileName: String?
+
+    /// The weekly profile starts, or nil when these settings carry none.
+    public var scheduledSwitches: [ScheduledProfileSwitch]?
+
     public var isComplete: Bool {
         return
             glucoseTargetRangeSchedule != nil &&
@@ -42,18 +51,34 @@ public struct TherapySettings: Equatable {
             carbRatioSchedule != nil &&
             basalRateSchedule != nil
     }
-    
+
+    public var minimumConfiguredTargetLowerBound: LoopQuantity? {
+        var lowerBounds = [
+            glucoseTargetRangeSchedule?.minLowerBound(),
+            correctionRangeOverrides?.preMeal?.lowerBound
+        ]
+
+        if let overridePresets {
+            lowerBounds.append(contentsOf: overridePresets.map { $0.settings.targetRange?.lowerBound } )
+        }
+
+        return lowerBounds.compactMap { $0 }.min()
+    }
+
     public init(
         glucoseTargetRangeSchedule: GlucoseRangeSchedule? = nil,
         correctionRangeOverrides: CorrectionRangeOverrides? = nil,
-        overridePresets: [TemporaryScheduleOverridePreset]? = nil,
+        overridePresets: [TemporaryPreset]? = nil,
         maximumBasalRatePerHour: Double? = nil,
         maximumBolus: Double? = nil,
         suspendThreshold: GlucoseThreshold? = nil,
         insulinSensitivitySchedule: InsulinSensitivitySchedule? = nil,
         carbRatioSchedule: CarbRatioSchedule? = nil,
         basalRateSchedule: BasalRateSchedule? = nil,
-        defaultRapidActingModel: ExponentialInsulinModelPreset? = nil
+        defaultRapidActingModel: ExponentialInsulinModelPreset? = nil,
+        therapyProfiles: [TherapyProfile]? = nil,
+        activeProfileName: String? = nil,
+        scheduledSwitches: [ScheduledProfileSwitch]? = nil
     ){
         self.glucoseTargetRangeSchedule = glucoseTargetRangeSchedule
         self.correctionRangeOverrides = correctionRangeOverrides
@@ -65,6 +90,9 @@ public struct TherapySettings: Equatable {
         self.carbRatioSchedule = carbRatioSchedule
         self.basalRateSchedule = basalRateSchedule
         self.defaultRapidActingModel = defaultRapidActingModel
+        self.therapyProfiles = therapyProfiles
+        self.activeProfileName = activeProfileName
+        self.scheduledSwitches = scheduledSwitches
     }
 }
 
@@ -81,6 +109,9 @@ extension TherapySettings: Codable {
         let carbRatioSchedule = try container.decodeIfPresent(CarbRatioSchedule.self, forKey: .carbRatioSchedule)
         let basalRateSchedule = try container.decodeIfPresent(BasalRateSchedule.self, forKey: .basalRateSchedule)
         let defaultRapidActingModel = try container.decodeIfPresent(ExponentialInsulinModelPreset.self, forKey: .defaultRapidActingModel)
+        let therapyProfiles = try container.decodeIfPresent([Lossy<TherapyProfile>].self, forKey: .therapyProfiles)?.compactMap(\.value)
+        let activeProfileName = try container.decodeIfPresent(String.self, forKey: .activeProfileName)
+        let scheduledSwitches = try container.decodeIfPresent([Lossy<ScheduledProfileSwitch>].self, forKey: .scheduledSwitches)?.compactMap(\.value)
 
         self.init(glucoseTargetRangeSchedule: glucoseTargetRangeSchedule,
                   correctionRangeOverrides: correctionRangeOverrides,
@@ -90,7 +121,10 @@ extension TherapySettings: Codable {
                   insulinSensitivitySchedule: insulinSensitivitySchedule,
                   carbRatioSchedule: carbRatioSchedule,
                   basalRateSchedule: basalRateSchedule,
-                  defaultRapidActingModel: defaultRapidActingModel)
+                  defaultRapidActingModel: defaultRapidActingModel,
+                  therapyProfiles: therapyProfiles,
+                  activeProfileName: activeProfileName,
+                  scheduledSwitches: scheduledSwitches)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -104,6 +138,9 @@ extension TherapySettings: Codable {
         try container.encodeIfPresent(carbRatioSchedule, forKey: .carbRatioSchedule)
         try container.encodeIfPresent(basalRateSchedule, forKey: .basalRateSchedule)
         try container.encodeIfPresent(defaultRapidActingModel, forKey: .defaultRapidActingModel)
+        try container.encodeIfPresent(therapyProfiles, forKey: .therapyProfiles)
+        try container.encodeIfPresent(activeProfileName, forKey: .activeProfileName)
+        try container.encodeIfPresent(scheduledSwitches, forKey: .scheduledSwitches)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -116,7 +153,43 @@ extension TherapySettings: Codable {
         case carbRatioSchedule
         case basalRateSchedule
         case defaultRapidActingModel
+        case therapyProfiles
+        case activeProfileName
+        case scheduledSwitches
     }
+}
+
+extension TherapySettings {
+    public typealias InsulinMultiplierImpact = (basalRate: LoopQuantity?, carbRatio: LoopQuantity?, isf: LoopQuantity?)
+    
+    public func impact(for insulinMultiplier: Double) -> InsulinMultiplierImpact {
+        var basalRate: LoopQuantity? {
+            if let baseValue = basalRateSchedule?.value(at: Date()) {
+                return LoopQuantity(unit: .internationalUnitsPerHour, doubleValue: baseValue * insulinMultiplier)
+            } else {
+                return nil
+            }
+        }
+        var carbRatio: LoopQuantity? {
+            if let baseValue = carbRatioSchedule?.value(at: Date()) {
+                return LoopQuantity(unit: .gramsPerUnit, doubleValue: baseValue / insulinMultiplier)
+            } else {
+                return nil
+            }
+        }
+        var isf: LoopQuantity? {
+            if let baseQuantity = insulinSensitivitySchedule?.quantity(at: Date()) {
+                let value = baseQuantity.doubleValue(for: .milligramsPerDeciliter)
+                let adjustedValue = value / insulinMultiplier
+                return LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: adjustedValue)
+            } else {
+                return nil
+            }
+        }
+
+        return (basalRate, carbRatio, isf)
+    }
+
 }
 
 extension TherapySettings {
@@ -133,9 +206,7 @@ extension TherapySettings {
                                                     start: Date().addingTimeInterval(.minutes(-30)),
                                                     end: Date().addingTimeInterval(.minutes(30)))
         )
-        let correctionRangeOverrides = CorrectionRangeOverrides(preMeal: DoubleRange(minValue: 80.0, maxValue: 90.0),
-                                                                workout: DoubleRange(minValue: 140.0, maxValue: 160.0),
-                                                                unit: .milligramsPerDeciliter)
+        let correctionRangeOverrides = CorrectionRangeOverrides(preMeal: DoubleRange(minValue: 80.0, maxValue: 90.0), unit: .milligramsPerDeciliter)
         let basalRateSchedule = BasalRateSchedule(
             dailyItems: [RepeatingScheduleValue(startTime: .hours(0), value: 1),
                          RepeatingScheduleValue(startTime: .hours(15), value: 0.85)],
@@ -146,7 +217,7 @@ extension TherapySettings {
                          RepeatingScheduleValue(startTime: .hours(9), value: 55.0)],
             timeZone: timeZone)!
         let carbRatioSchedule = CarbRatioSchedule(
-            unit: .gram(),
+            unit: .gram,
             dailyItems: [RepeatingScheduleValue(startTime: .hours(0), value: 10.0)],
             timeZone: timeZone)!
         return TherapySettings(

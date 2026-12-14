@@ -18,8 +18,10 @@ public protocol HKHealthStoreProtocol {
 #endif
     func authorizationStatus(for type: HKObjectType) -> HKAuthorizationStatus
     func save(_ objects: [HKObject], withCompletion completion: @escaping (Bool, Error?) -> Void)
+    func save(_ objects: [HKObject]) async throws
     func save(_ object: HKObject, withCompletion completion: @escaping (Bool, Error?) -> Void)
     func deleteObjects(of objectType: HKObjectType, predicate: NSPredicate, withCompletion completion: @escaping (Bool, Int, Error?) -> Void)
+    func deleteObjects(of objectType: HKObjectType, predicate: NSPredicate) async throws -> Int
 
     func cachedPreferredUnits(for quantityTypeIdentifier: HKQuantityTypeIdentifier) async -> HKUnit?
 }
@@ -179,7 +181,29 @@ public class HealthKitSampleStore {
         set {
             mutateQueryState { state in
                 state.anchorState = .initializationComplete(newValue)
-                state.authorizationDetermined = !authorizationRequired
+            }
+            checkAuthorizationIfNeeded()
+        }
+    }
+
+    /// Runs the authorization checks, which can block for a long time, one at a time and off the caller's thread.
+    private let authorizationQueue = DispatchQueue(label: "com.loopkit.HealthKitSampleStore.authorizationQueue", qos: .utility)
+
+    /// Records that authorization is determined once HealthKit reports it, without making the caller wait.
+    ///
+    /// `authorizationStatus(for:)` is a synchronous call into healthd, and healthd holds its reply until the Health
+    /// database is available, which can take indefinitely long. The store initializers that app launch waits on
+    /// set the initial anchor, so they must not make that call themselves.
+    private func checkAuthorizationIfNeeded() {
+        guard !queryState.authorizationDetermined else {
+            return
+        }
+        authorizationQueue.async { [weak self] in
+            guard let self, !self.authorizationRequired else {
+                return
+            }
+            self.mutateQueryState { state in
+                state.authorizationDetermined = true
             }
         }
     }
@@ -404,7 +428,7 @@ extension HealthKitSampleStore {
             do {
                 try await healthStore.enableBackgroundDelivery(for: sampleType, frequency: .immediate)
             } catch {
-                self.log.error("Error enabling background delivery: %@", error.localizedDescription)
+                self.log.error("Error enabling background delivery: %{public}@", error.localizedDescription)
             }
         }
 #endif

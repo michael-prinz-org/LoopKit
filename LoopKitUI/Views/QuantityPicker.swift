@@ -7,35 +7,26 @@
 //
 
 import SwiftUI
-import HealthKit
 import LoopKit
 
 
-private struct PickerValueBoundsKey: PreferenceKey {
-    static let defaultValue: [Anchor<CGRect>] = []
-
-    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) {
-        value.append(contentsOf: nextValue())
-    }
-}
-
 public struct QuantityPicker: View {
-    @Binding var value: HKQuantity
-    var unit: HKUnit
+    @Binding var value: LoopQuantity
+    var unit: LoopUnit
     var isUnitLabelVisible: Bool
     var colorForValue: (_ value: Double) -> Color
 
     private let selectableValues: [Double]
     private let formatter: NumberFormatter
+    private let accessibilityLabel: String?
 
-    private let unitLabelSpacing: CGFloat = -6
-    
     public init(
-        value: Binding<HKQuantity>,
-        unit: HKUnit,
-        guardrail: Guardrail<HKQuantity>,
+        value: Binding<LoopQuantity>,
+        unit: LoopUnit,
+        guardrail: Guardrail<LoopQuantity>,
         formatter: NumberFormatter? = nil,
         isUnitLabelVisible: Bool = true,
+        accessibilityLabel: String? = nil,
         guidanceColors: GuidanceColors = GuidanceColors()
     ) {
         let selectableValues = guardrail.allValues(forUnit: unit)
@@ -45,16 +36,18 @@ public struct QuantityPicker: View {
                   selectableValues: selectableValues,
                   formatter: formatter,
                   isUnitLabelVisible: isUnitLabelVisible,
+                  accessibilityLabel: accessibilityLabel,
                   guidanceColors: guidanceColors)
     }
 
     public init(
-        value: Binding<HKQuantity>,
-        unit: HKUnit,
-        guardrail: Guardrail<HKQuantity>,
+        value: Binding<LoopQuantity>,
+        unit: LoopUnit,
+        guardrail: Guardrail<LoopQuantity>,
         selectableValues: [Double],
         formatter: NumberFormatter? = nil,
         isUnitLabelVisible: Bool = true,
+        accessibilityLabel: String? = nil,
         guidanceColors: GuidanceColors
     ) {
         self.init(
@@ -63,19 +56,21 @@ public struct QuantityPicker: View {
             selectableValues: selectableValues.map { unit.roundForPicker(value: $0) },
             formatter: formatter,
             isUnitLabelVisible: isUnitLabelVisible,
+            accessibilityLabel: accessibilityLabel,
             colorForValue: { value in
-                let quantity = HKQuantity(unit: unit, doubleValue: value)
+                let quantity = LoopQuantity(unit: unit, doubleValue: value)
                 return guardrail.color(for: quantity, guidanceColors: guidanceColors)
             }
         )
     }
 
     public init(
-        value: Binding<HKQuantity>,
-        unit: HKUnit,
+        value: Binding<LoopQuantity>,
+        unit: LoopUnit,
         selectableValues: [Double],
         formatter: NumberFormatter? = nil,
         isUnitLabelVisible: Bool = true,
+        accessibilityLabel: String? = nil,
         colorForValue: @escaping (_ value: Double) -> Color = { _ in .primary }
     ) {
         self._value = value
@@ -86,6 +81,7 @@ public struct QuantityPicker: View {
             return quantityFormatter.numberFormatter
         }()
         self.isUnitLabelVisible = isUnitLabelVisible
+        self.accessibilityLabel = accessibilityLabel
         self.colorForValue = colorForValue
     }
 
@@ -95,17 +91,26 @@ public struct QuantityPicker: View {
                 unit.roundForPicker(value: value.doubleValue(for: unit))
             },
             set: { newValue in
-                self.value = HKQuantity(unit: unit, doubleValue: newValue)
+                self.value = LoopQuantity(unit: unit, doubleValue: newValue)
             }
         )
     }
 
     public var body: some View {
-        picker
-            .labelsHidden()
-            .pickerStyle(.wheel)
-            .overlayPreferenceValue(PickerValueBoundsKey.self, unitLabel(positionedFrom:))
-            .accessibility(identifier: "quantity_picker")
+        HStack(spacing: 8) {
+            picker
+                .labelsHidden()
+                .pickerStyle(.wheel)
+
+            if isUnitLabelVisible {
+                Text(unit.shortLocalizedUnitString())
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        // Keep unlabelled wheels compact when composing a range or decimal.
+        .frame(maxWidth: isUnitLabelVisible ? .infinity : nil)
+        .accessibility(identifier: "quantity_picker")
     }
 
     @ViewBuilder
@@ -118,26 +123,7 @@ public struct QuantityPicker: View {
         ResizeablePicker(selection: selectedValue,
                          data: selectableValues,
                          formatter: { self.formatter.string(from: $0) ?? "\($0)" },
-                         colorer: colorForValue)
-            .anchorPreference(key: PickerValueBoundsKey.self, value: .bounds, transform: { [$0] })
-    }
-    
-    private func unitLabel(positionedFrom pickerValueBounds: [Anchor<CGRect>]) -> some View {
-        GeometryReader { geometry in
-            if self.isUnitLabelVisible && !pickerValueBounds.isEmpty {
-                Text(self.unit.shortLocalizedUnitString())
-                    .foregroundColor(.gray)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .offset(x: pickerValueBounds.union(in: geometry).maxX + unitLabelSpacing)
-            }
-        }
-    }
-}
-
-extension Sequence where Element == Anchor<CGRect> {
-    func union(in geometry: GeometryProxy) -> CGRect {
-        lazy
-            .map { geometry[$0] }
-            .reduce(.null) { $0.union($1) }
+                         colorer: colorForValue,
+                         accessibilityLabel: accessibilityLabel)
     }
 }

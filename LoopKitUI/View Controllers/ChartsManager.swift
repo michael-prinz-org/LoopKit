@@ -29,12 +29,14 @@ open class ChartsManager {
         colors: ChartColorPalette,
         settings: ChartSettings,
         axisLabelFont: UIFont = .systemFont(ofSize: 14), // caption1, but hard-coded until axis can scale with type preference
+        labelsWidthY: CGFloat = 30,
         charts: [ChartProviding],
         traitCollection: UITraitCollection
     ) {
         self.colors = colors
         self.chartSettings = settings
         self.charts = charts
+        self.labelsWidthY = labelsWidthY
         self.traitCollection = traitCollection
         self.chartsCache = Array(repeating: nil, count: charts.count)
 
@@ -49,7 +51,7 @@ open class ChartsManager {
 
     private let chartSettings: ChartSettings
 
-    private let labelsWidthY: CGFloat = 30
+    private let labelsWidthY: CGFloat
 
     public let charts: [ChartProviding]
 
@@ -100,6 +102,15 @@ open class ChartsManager {
         }
     }
 
+    /// Hours between x-axis labels and grid lines, on clock hours divisible by it; above 1 when the hours are too narrow for a label each.
+    public var labelStepHours = 1 {
+        didSet {
+            if labelStepHours != oldValue {
+                xAxisValues = nil
+            }
+        }
+    }
+
     /// The latest allowed date on the X-axis
     public var maxEndDate = Date.distantFuture {
         didSet {
@@ -127,20 +138,13 @@ open class ChartsManager {
         }
     }
 
-    /// Hours between the labels and grid lines of the time axis, on clock hours divisible by it; above 1 when the hours are too narrow for a label each.
-    public var xAxisStepHours = 1 {
-        didSet {
-            if xAxisStepHours != oldValue {
-                xAxisValues = nil
-            }
-        }
-    }
-
     // MARK: - State
-
+    public static var xAxisAccessibilityIDs: [ChartAxisValue]?
+        
     private var xAxisValues: [ChartAxisValue]? {
         didSet {
             if let xAxisValues = xAxisValues, xAxisValues.count > 1 {
+                ChartsManager.xAxisAccessibilityIDs =  xAxisValues
                 xAxisModel = ChartAxisModel(axisValues: xAxisValues, lineColor: colors.axisLine, labelSpaceReservationMode: .fixed(20))
             } else {
                 xAxisModel = nil
@@ -156,13 +160,13 @@ open class ChartsManager {
 
     // MARK: - Generators
 
-    public func chart(atIndex index: Int, frame: CGRect) -> Chart? {
+    public func chart(atIndex index: Int, frame: CGRect, highlightLabelOffsetY: CGFloat = 0) -> Chart? {
         if let chart = chartsCache[index], chart.frame != frame {
             chartsCache[index] = nil
         }
 
         if chartsCache[index] == nil, let xAxisModel = xAxisModel, let xAxisValues = xAxisValues {
-            chartsCache[index] = charts[index].generate(withFrame: frame, xAxisModel: xAxisModel, xAxisValues: xAxisValues, axisLabelSettings: axisLabelSettings, guideLinesLayerSettings: guideLinesLayerSettings, colors: colors, chartSettings: chartSettings, labelsWidthY: labelsWidthY, gestureRecognizer: gestureRecognizer, traitCollection: traitCollection)
+            chartsCache[index] = charts[index].generate(withFrame: frame, xAxisModel: xAxisModel, xAxisValues: xAxisValues, axisLabelSettings: axisLabelSettings, guideLinesLayerSettings: guideLinesLayerSettings, colors: colors, chartSettings: chartSettings, labelsWidthY: labelsWidthY, gestureRecognizer: gestureRecognizer, traitCollection: traitCollection, highlightLabelOffsetY: highlightLabelOffsetY)
         }
 
         return chartsCache[index]
@@ -190,18 +194,17 @@ open class ChartsManager {
             )
         ]
 
-        if xAxisStepHours > 1 {
-            let xAxisValues: [ChartAxisValue] = Self.xAxisDates(from: startDate, to: endDate, everyHours: xAxisStepHours).map {
+        let segments = ceil(endDate.timeIntervalSince(startDate).hours)
+
+        if labelStepHours > 1 {
+            let xAxisValues = Self.xAxisDates(from: startDate, to: endDate, everyHours: labelStepHours).map {
                 ChartAxisValueDate(date: $0, formatter: timeFormatter, labelSettings: axisLabelSettings)
             }
             xAxisValues.first?.hidden = true
             xAxisValues.last?.hidden = true
-
             self.xAxisValues = xAxisValues
             return
         }
-
-        let segments = ceil(endDate.timeIntervalSince(startDate).hours)
 
         let xAxisValues = ChartAxisValuesStaticGenerator.generateXAxisValuesWithChartPoints(points,
             minSegmentCount: segments - 1,
@@ -278,6 +281,7 @@ public protocol ChartProviding {
         chartSettings: ChartSettings,
         labelsWidthY: CGFloat,
         gestureRecognizer: UIGestureRecognizer?,
-        traitCollection: UITraitCollection
+        traitCollection: UITraitCollection,
+        highlightLabelOffsetY: CGFloat
     ) -> Chart
 }

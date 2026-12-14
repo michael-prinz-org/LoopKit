@@ -34,6 +34,12 @@ public class SettingsStore {
     }
     private let lockedLatestSettings: Locked<StoredSettings?>
 
+    private struct HistoryCache {
+        var generation = 0
+        var settings: [StoredSettings]?
+    }
+    private let historyCache = Locked(HistoryCache())
+
     private let store: PersistenceController
     private let expireAfter: TimeInterval
     private let dataAccessQueue = DispatchQueue(label: "com.loopkit.SettingsStore.dataAccessQueue", qos: .utility)
@@ -71,6 +77,21 @@ public class SettingsStore {
     }
     
     public func storeSettings(_ settings: StoredSettings, completion: @escaping (Error?) -> Void) {
+        // Never insert into a stack that failed to load. Its coordinator has no persistent store,
+        // so SettingsObject.awakeFromInsert -> updateModificationCounter finds a nil
+        // modificationCounter and traps on the force-unwrap. Report the failure instead. Every
+        // other store that writes this stack already gates on onReady.
+        store.onReady { readyError in
+            if let readyError = readyError {
+                self.log.error("Not storing settings, persistent store unavailable: %{public}@", String(describing: readyError))
+                completion(readyError)
+                return
+            }
+            self.storeSettingsWhenReady(settings, completion: completion)
+        }
+    }
+
+    private func storeSettingsWhenReady(_ settings: StoredSettings, completion: @escaping (Error?) -> Void) {
         dataAccessQueue.async {
             var error: Error?
 
@@ -83,6 +104,7 @@ public class SettingsStore {
                 }
             }
 
+            self.invalidateHistoryCache()
             self.latestSettings = settings
             self.purgeExpiredSettings()
             completion(error)
@@ -127,6 +149,7 @@ public class SettingsStore {
                 purgeError = error
             }
         }
+        invalidateHistoryCache()
 
         if let purgeError = purgeError {
             completion?(purgeError)
@@ -201,36 +224,43 @@ extension SettingsStore {
     ///   - limit: If non-nill, specify the max number of stored settings to return.
     ///   - returns: A list of `StoredSettings` objects.
     public func getStoredSettings(start: Date? = nil, end: Date? = nil, limit: Int? = nil) async throws -> [StoredSettings] {
-        return try await withCheckedThrowingContinuation({ continuation in
-            self.store.managedObjectContext.performAndWait {
-                let request: NSFetchRequest<SettingsObject> = SettingsObject.fetchRequest()
+        var matching = try settingsHistory().reversed().filter { settings in
+            (start.map { settings.date >= $0 } ?? true) && (end.map { settings.date <= $0 } ?? true)
+        }
+        if let limit, matching.count > limit {
+            matching.removeLast(matching.count - limit)
+        }
+        return matching
+    }
 
-                var predicates = [NSPredicate]()
-                if let start {
-                    predicates.append(NSPredicate(format: "date >= %@", start as NSDate))
-                }
-                if let end {
-                    predicates.append(NSPredicate(format: "date <= %@", end as NSDate))
-                }
-                if predicates.count > 1 {
-                    request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
-                } else {
-                    request.predicate = predicates.first
-                }
+    /// All stored settings, oldest first, decoded once and kept until the next write or purge.
+    private func settingsHistory() throws -> [StoredSettings] {
+        let cache = historyCache.value
+        if let settings = cache.settings {
+            return settings
+        }
 
-                request.sortDescriptors = [NSSortDescriptor(key: "date", ascending: false)]
-                if let limit {
-                    request.fetchLimit = limit
-                }
+        var result: Result<[StoredSettings], Error> = .success([])
+        store.managedObjectContext.performAndWait {
+            let request: NSFetchRequest<SettingsObject> = SettingsObject.fetchRequest()
+            request.sortDescriptors = [NSSortDescriptor(key: "date", ascending: true)]
+            result = Result { try self.store.managedObjectContext.fetch(request).compactMap { self.decodeSettings(fromData: $0.data) } }
+        }
+        let settings = try result.get()
 
-                do {
-                    let stored = try self.store.managedObjectContext.fetch(request)
-                    continuation.resume(returning: stored.compactMap { self.decodeSettings(fromData: $0.data) })
-                } catch {
-                    continuation.resume(throwing: error)
-                }
+        historyCache.mutate { current in
+            if current.generation == cache.generation {
+                current.settings = settings
             }
-        })
+        }
+        return settings
+    }
+
+    private func invalidateHistoryCache() {
+        historyCache.mutate { cache in
+            cache.generation += 1
+            cache.settings = nil
+        }
     }
 
     public func executeSettingsQuery(fromQueryAnchor queryAnchor: QueryAnchor?, limit: Int, completion: @escaping (SettingsQueryResult) -> Void) {
@@ -288,42 +318,53 @@ public struct StoredSettingsData {
 }
 
 public struct StoredSettings: Equatable {
-    public let date: Date
+    public var date: Date
     public var controllerTimeZone: TimeZone
-    public let dosingEnabled: Bool
-    public let glucoseTargetRangeSchedule: GlucoseRangeSchedule?
-    public let preMealTargetRange: ClosedRange<HKQuantity>?
-    public let workoutTargetRange: ClosedRange<HKQuantity>?
-    public let overridePresets: [TemporaryScheduleOverridePreset]?
-    public let scheduleOverride: TemporaryScheduleOverride?
-    public let preMealOverride: TemporaryScheduleOverride?
-    public let maximumBasalRatePerHour: Double?
-    public let maximumBolus: Double?
-    public let suspendThreshold: GlucoseThreshold?
-    public let deviceToken: String?
-    public let insulinType: InsulinType?
-    public let defaultRapidActingModel: StoredInsulinModel?
-    public let basalRateSchedule: BasalRateSchedule?
-    public let insulinSensitivitySchedule: InsulinSensitivitySchedule?
-    public let carbRatioSchedule: CarbRatioSchedule?
+    public var dosingEnabled: Bool
+    public var glucoseTargetRangeSchedule: GlucoseRangeSchedule?
+    public var preMealTargetRange: ClosedRange<LoopQuantity>?
+    public var overridePresets: [TemporaryPreset]
+    public var maximumBasalRatePerHour: Double?
+    public var maximumBolus: Double?
+    public var suspendThreshold: GlucoseThreshold?
+    public var deviceToken: String?
+    public var insulinType: InsulinType?
+    public var defaultRapidActingModel: StoredInsulinModel?
+    public var basalRateSchedule: BasalRateSchedule?
+    public var insulinSensitivitySchedule: InsulinSensitivitySchedule?
+    public var carbRatioSchedule: CarbRatioSchedule?
     public var notificationSettings: NotificationSettings?
-    public let controllerDevice: ControllerDevice?
-    public let cgmDevice: HKDevice?
-    public let pumpDevice: HKDevice?
+    public var controllerDevice: ControllerDevice?
+    public var cgmDevice: HKDevice?
+    public var pumpDevice: HKDevice?
     // This is the user's display preference glucose unit. TODO: Rename?
-    public let bloodGlucoseUnit: HKUnit?
-    public let automaticDosingStrategy: AutomaticDosingStrategy
-    public let syncIdentifier: UUID
+    public var bloodGlucoseUnit: LoopUnit?
+    public var automaticDosingStrategy: AutomaticDosingStrategy
+    /// The basal rates the pump supports, or nil when no pump is configured.
+    public var pumpSupportedBasalRates: [Double]?
+    /// The most basal rate entries the pump can store, or nil when no pump is configured.
+    public var pumpMaximumBasalScheduleEntryCount: Int?
+    /// Every profile with Default first, or empty when Default, holding the live schedules, is the only one. The
+    /// active profile's entry may lag the live schedules; `resolvedTherapyProfiles` has the current values.
+    public var therapyProfiles: [TherapyProfile]
+    /// The profile the live schedules belong to; nil means Default.
+    public var activeProfileName: String?
+    /// The weekly profile starts.
+    public var scheduledSwitches: [ScheduledProfileSwitch]
+    /// Scheduled starts up to this instant are settled: run, superseded or skipped.
+    public var scheduledSwitchesSettledAt: Date?
+    /// What made the active profile change last.
+    public var activeProfileSwitchTrigger: TherapyProfileSwitchTrigger?
+    /// The remote command that made the active profile change last; nil unless the trigger is remote.
+    public var activeProfileSwitchRequest: RemoteRequest?
+    public var syncIdentifier: UUID
 
     public init(date: Date = Date(),
                 controllerTimeZone: TimeZone = TimeZone.current,
                 dosingEnabled: Bool = false,
                 glucoseTargetRangeSchedule: GlucoseRangeSchedule? = nil,
-                preMealTargetRange: ClosedRange<HKQuantity>? = nil,
-                workoutTargetRange: ClosedRange<HKQuantity>? = nil,
-                overridePresets: [TemporaryScheduleOverridePreset]? = nil,
-                scheduleOverride: TemporaryScheduleOverride? = nil,
-                preMealOverride: TemporaryScheduleOverride? = nil,
+                preMealTargetRange: ClosedRange<LoopQuantity>? = nil,
+                overridePresets: [TemporaryPreset] = [],
                 maximumBasalRatePerHour: Double? = nil,
                 maximumBolus: Double? = nil,
                 suspendThreshold: GlucoseThreshold? = nil,
@@ -337,18 +378,23 @@ public struct StoredSettings: Equatable {
                 controllerDevice: ControllerDevice? = nil,
                 cgmDevice: HKDevice? = nil,
                 pumpDevice: HKDevice? = nil,
-                bloodGlucoseUnit: HKUnit? = nil,
+                bloodGlucoseUnit: LoopUnit? = nil,
                 automaticDosingStrategy: AutomaticDosingStrategy = .tempBasalOnly,
+                pumpSupportedBasalRates: [Double]? = nil,
+                pumpMaximumBasalScheduleEntryCount: Int? = nil,
+                therapyProfiles: [TherapyProfile] = [],
+                activeProfileName: String? = nil,
+                scheduledSwitches: [ScheduledProfileSwitch] = [],
+                scheduledSwitchesSettledAt: Date? = nil,
+                activeProfileSwitchTrigger: TherapyProfileSwitchTrigger? = nil,
+                activeProfileSwitchRequest: RemoteRequest? = nil,
                 syncIdentifier: UUID = UUID()) {
         self.date = date
         self.controllerTimeZone = controllerTimeZone
         self.dosingEnabled = dosingEnabled
         self.glucoseTargetRangeSchedule = glucoseTargetRangeSchedule
         self.preMealTargetRange = preMealTargetRange
-        self.workoutTargetRange = workoutTargetRange
         self.overridePresets = overridePresets
-        self.scheduleOverride = scheduleOverride
-        self.preMealOverride = preMealOverride
         self.maximumBasalRatePerHour = maximumBasalRatePerHour
         self.maximumBolus = maximumBolus
         self.suspendThreshold = suspendThreshold
@@ -364,13 +410,49 @@ public struct StoredSettings: Equatable {
         self.pumpDevice = pumpDevice
         self.bloodGlucoseUnit = bloodGlucoseUnit
         self.automaticDosingStrategy = automaticDosingStrategy
+        self.pumpSupportedBasalRates = pumpSupportedBasalRates
+        self.pumpMaximumBasalScheduleEntryCount = pumpMaximumBasalScheduleEntryCount
+        self.therapyProfiles = therapyProfiles
+        self.activeProfileName = activeProfileName
+        self.scheduledSwitches = scheduledSwitches
+        self.scheduledSwitchesSettledAt = scheduledSwitchesSettledAt
+        self.activeProfileSwitchTrigger = activeProfileSwitchTrigger
+        self.activeProfileSwitchRequest = activeProfileSwitchRequest
         self.syncIdentifier = syncIdentifier
     }
 }
 
-/// An element that decodes as nil instead of failing the whole array, so one unreadable preset
-/// doesn't lose the therapy settings stored with it.
-private struct Lossy<Value: Decodable>: Decodable {
+extension StoredSettings {
+    /// The live schedules as a profile named after the active profile, or nil when any schedule is missing.
+    public var liveTherapyProfile: TherapyProfile? {
+        TherapyProfile(name: TherapyProfiles.activeName(activeProfileName),
+                       glucoseTargetRangeSchedule: glucoseTargetRangeSchedule,
+                       carbRatioSchedule: carbRatioSchedule,
+                       basalRateSchedule: basalRateSchedule,
+                       insulinSensitivitySchedule: insulinSensitivitySchedule)
+    }
+
+    /// Every profile with Default first, the active one holding the live schedules. Before any other profile exists
+    /// this is Default alone.
+    public var resolvedTherapyProfiles: [TherapyProfile] {
+        TherapyProfiles.resolved(therapyProfiles, activeProfileName: activeProfileName, live: liveTherapyProfile)
+    }
+
+    /// The rules profiles were checked against with these settings, or nil when no pump was configured.
+    public var therapyProfileValidator: TherapyProfileValidator? {
+        guard let pumpSupportedBasalRates else {
+            return nil
+        }
+        return TherapyProfileValidator(supportedBasalRates: pumpSupportedBasalRates,
+                                       maximumBasalRatePerHour: maximumBasalRatePerHour,
+                                       maximumBasalScheduleEntryCount: pumpMaximumBasalScheduleEntryCount,
+                                       suspendThreshold: suspendThreshold)
+    }
+}
+
+/// An element that decodes as nil when it can not be read, so one unreadable element does not lose the settings
+/// stored with it.
+struct Lossy<Value: Decodable>: Decodable {
     let value: Value?
 
     init(from decoder: Decoder) throws {
@@ -379,20 +461,18 @@ private struct Lossy<Value: Decodable>: Decodable {
 }
 
 extension StoredSettings: Codable {
-    fileprivate static let codingGlucoseUnit = HKUnit.milligramsPerDeciliter
+    fileprivate static let codingGlucoseUnit = LoopUnit.milligramsPerDeciliter
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let bloodGlucoseUnit = HKUnit(from: try container.decode(String.self, forKey: .bloodGlucoseUnit))
+        let bloodGlucoseUnit = LoopUnit(from: try container.decode(String.self, forKey: .bloodGlucoseUnit))
+
         self.init(date: try container.decode(Date.self, forKey: .date),
                   controllerTimeZone: try container.decode(TimeZone.self, forKey: .controllerTimeZone),
                   dosingEnabled: try container.decode(Bool.self, forKey: .dosingEnabled),
                   glucoseTargetRangeSchedule: try container.decodeIfPresent(GlucoseRangeSchedule.self, forKey: .glucoseTargetRangeSchedule),
                   preMealTargetRange: try container.decodeIfPresent(DoubleRange.self, forKey: .preMealTargetRange)?.quantityRange(for: bloodGlucoseUnit),
-                  workoutTargetRange: try container.decodeIfPresent(DoubleRange.self, forKey: .workoutTargetRange)?.quantityRange(for: bloodGlucoseUnit),
-                  overridePresets: try container.decodeIfPresent([Lossy<TemporaryScheduleOverridePreset>].self, forKey: .overridePresets)?.compactMap(\.value),
-                  scheduleOverride: try container.decodeIfPresent(TemporaryScheduleOverride.self, forKey: .scheduleOverride),
-                  preMealOverride: try container.decodeIfPresent(TemporaryScheduleOverride.self, forKey: .preMealOverride),
+                  overridePresets: try container.decodeIfPresent([TemporaryPreset].self, forKey: .overridePresets) ?? [],
                   maximumBasalRatePerHour: try container.decodeIfPresent(Double.self, forKey: .maximumBasalRatePerHour),
                   maximumBolus: try container.decodeIfPresent(Double.self, forKey: .maximumBolus),
                   suspendThreshold: try container.decodeIfPresent(GlucoseThreshold.self, forKey: .suspendThreshold),
@@ -408,6 +488,14 @@ extension StoredSettings: Codable {
                   pumpDevice: try container.decodeIfPresent(CodableDevice.self, forKey: .pumpDevice)?.device,
                   bloodGlucoseUnit: bloodGlucoseUnit,
                   automaticDosingStrategy: try container.decodeIfPresent(AutomaticDosingStrategy.self, forKey: .automaticDosingStrategy) ?? .tempBasalOnly,
+                  pumpSupportedBasalRates: try container.decodeIfPresent([Double].self, forKey: .pumpSupportedBasalRates),
+                  pumpMaximumBasalScheduleEntryCount: try container.decodeIfPresent(Int.self, forKey: .pumpMaximumBasalScheduleEntryCount),
+                  therapyProfiles: (try? container.decodeIfPresent([Lossy<TherapyProfile>].self, forKey: .therapyProfiles))??.compactMap(\.value) ?? [],
+                  activeProfileName: try container.decodeIfPresent(String.self, forKey: .activeProfileName),
+                  scheduledSwitches: (try? container.decodeIfPresent([Lossy<ScheduledProfileSwitch>].self, forKey: .scheduledSwitches))??.compactMap(\.value) ?? [],
+                  scheduledSwitchesSettledAt: try container.decodeIfPresent(Date.self, forKey: .scheduledSwitchesSettledAt),
+                  activeProfileSwitchTrigger: try container.decodeIfPresent(TherapyProfileSwitchTrigger.self, forKey: .activeProfileSwitchTrigger),
+                  activeProfileSwitchRequest: try? container.decodeIfPresent(RemoteRequest.self, forKey: .activeProfileSwitchRequest),
                   syncIdentifier: try container.decode(UUID.self, forKey: .syncIdentifier))
     }
 
@@ -419,10 +507,7 @@ extension StoredSettings: Codable {
         try container.encode(dosingEnabled, forKey: .dosingEnabled)
         try container.encodeIfPresent(glucoseTargetRangeSchedule, forKey: .glucoseTargetRangeSchedule)
         try container.encodeIfPresent(preMealTargetRange?.doubleRange(for: bloodGlucoseUnit), forKey: .preMealTargetRange)
-        try container.encodeIfPresent(workoutTargetRange?.doubleRange(for: bloodGlucoseUnit), forKey: .workoutTargetRange)
         try container.encodeIfPresent(overridePresets, forKey: .overridePresets)
-        try container.encodeIfPresent(scheduleOverride, forKey: .scheduleOverride)
-        try container.encodeIfPresent(preMealOverride, forKey: .preMealOverride)
         try container.encodeIfPresent(maximumBasalRatePerHour, forKey: .maximumBasalRatePerHour)
         try container.encodeIfPresent(maximumBolus, forKey: .maximumBolus)
         try container.encodeIfPresent(suspendThreshold, forKey: .suspendThreshold)
@@ -438,6 +523,18 @@ extension StoredSettings: Codable {
         try container.encodeIfPresent(pumpDevice.map { CodableDevice($0) }, forKey: .pumpDevice)
         try container.encode(bloodGlucoseUnit.unitString, forKey: .bloodGlucoseUnit)
         try container.encode(automaticDosingStrategy, forKey: .automaticDosingStrategy)
+        try container.encodeIfPresent(pumpSupportedBasalRates, forKey: .pumpSupportedBasalRates)
+        try container.encodeIfPresent(pumpMaximumBasalScheduleEntryCount, forKey: .pumpMaximumBasalScheduleEntryCount)
+        if !therapyProfiles.isEmpty {
+            try container.encode(therapyProfiles, forKey: .therapyProfiles)
+        }
+        try container.encodeIfPresent(activeProfileName, forKey: .activeProfileName)
+        if !scheduledSwitches.isEmpty {
+            try container.encode(scheduledSwitches, forKey: .scheduledSwitches)
+        }
+        try container.encodeIfPresent(scheduledSwitchesSettledAt, forKey: .scheduledSwitchesSettledAt)
+        try container.encodeIfPresent(activeProfileSwitchTrigger, forKey: .activeProfileSwitchTrigger)
+        try container.encodeIfPresent(activeProfileSwitchRequest, forKey: .activeProfileSwitchRequest)
         try container.encode(syncIdentifier, forKey: .syncIdentifier)
     }
 
@@ -463,7 +560,6 @@ extension StoredSettings: Codable {
         case dosingEnabled
         case glucoseTargetRangeSchedule
         case preMealTargetRange
-        case workoutTargetRange
         case overridePresets
         case scheduleOverride
         case preMealOverride
@@ -482,6 +578,14 @@ extension StoredSettings: Codable {
         case pumpDevice
         case bloodGlucoseUnit
         case automaticDosingStrategy
+        case pumpSupportedBasalRates
+        case pumpMaximumBasalScheduleEntryCount
+        case therapyProfiles
+        case activeProfileName
+        case scheduledSwitches
+        case scheduledSwitchesSettledAt
+        case activeProfileSwitchTrigger
+        case activeProfileSwitchRequest
         case syncIdentifier
     }
 }
@@ -587,6 +691,7 @@ extension SettingsStore {
                 }
                 error = self.store.save()
             }
+            self.invalidateHistoryCache()
 
             guard error == nil else {
                 completion(error)
@@ -598,4 +703,234 @@ extension SettingsStore {
             completion(nil)
         }
     }
+
+    public func addStoredSettings(settings: [StoredSettings]) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) -> Void in
+            addStoredSettings(settings: settings) { error in
+                if let error = error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
+    }
 }
+
+// MARK: Historical queries
+
+extension SettingsStore {
+    public func getTargetRangeHistory(startDate: Date, endDate: Date) async throws -> [AbsoluteScheduleValue<ClosedRange<LoopQuantity>>] {
+        // Get any changes during the period
+        var settingsHistory = try await getStoredSettings(start: startDate, end: endDate)
+
+        // Also need to get the one in effect before the start of the period
+        if let firstSettings = try await getStoredSettings(end: startDate, limit: 1).first {
+            settingsHistory.append(firstSettings)
+        }
+
+        guard !settingsHistory.isEmpty else {
+            return []
+        }
+
+        // Order from oldest to newest
+        settingsHistory.reverse()
+
+        // Find all valid, non-repeat target schedules in settings
+        var lastSchedule: GlucoseRangeSchedule? = nil
+        let schedules: [(date: Date, schedule: GlucoseRangeSchedule)] = settingsHistory.compactMap { settings in
+            if let schedule = settings.glucoseTargetRangeSchedule, schedule != lastSchedule {
+                lastSchedule = schedule
+                return (date: settings.date, schedule: schedule)
+            } else {
+                return nil
+            }
+        }
+
+        var idx = schedules.startIndex
+        var date = startDate
+        var items = [AbsoluteScheduleValue<ClosedRange<LoopQuantity>>]()
+        while date < endDate {
+            let scheduleActiveEnd: Date
+            if idx+1 < schedules.endIndex {
+                scheduleActiveEnd = schedules[idx+1].date
+            } else {
+                scheduleActiveEnd = endDate
+            }
+
+            let schedule = schedules[idx].schedule
+
+            let absoluteScheduleValues = schedule.truncatingBetween(start: date, end: scheduleActiveEnd)
+
+            items.append(contentsOf: absoluteScheduleValues.map { entry in
+                let quantityRange = entry.value.quantityRange(for: schedule.unit)
+                return AbsoluteScheduleValue(startDate: entry.startDate, endDate: entry.endDate, value: quantityRange)
+            })
+            date = scheduleActiveEnd
+            idx += 1
+        }
+        return items
+    }
+
+    public func getBasalHistory(startDate: Date, endDate: Date) async throws -> [AbsoluteScheduleValue<Double>] {
+        // Get any settings changes during the period
+        var settingsHistory = try await getStoredSettings(start: startDate, end: endDate)
+
+        // Also need to get the one in effect before the start of the period
+        if let firstSettings = try await getStoredSettings(end: startDate, limit: 1).first {
+            settingsHistory.append(firstSettings)
+        }
+
+        guard !settingsHistory.isEmpty else {
+            return []
+        }
+
+        // Order from oldest to newest
+        settingsHistory.reverse()
+
+        // Find all valid, non-repeat basal rate schedules in settings
+        var lastSchedule: BasalRateSchedule? = nil
+        let schedules: [(date: Date, schedule: BasalRateSchedule)] = settingsHistory.compactMap { settings in
+            if let schedule = settings.basalRateSchedule, schedule != lastSchedule {
+                lastSchedule = schedule
+                return (date: settings.date, schedule: schedule)
+            } else {
+                return nil
+            }
+        }
+
+        return BasalRateSchedule.generateTimeline(schedules: schedules, startDate: startDate, endDate: endDate)
+    }
+
+
+    public func getInsulinSensitivityHistory(startDate: Date, endDate: Date) async throws -> [AbsoluteScheduleValue<LoopQuantity>] {
+        // Get any settings changes during the period
+        var settingsHistory = try await getStoredSettings(start: startDate, end: endDate)
+
+        // Also need to get the one in effect before the start of the period
+        if let firstSettings = try await getStoredSettings(end: startDate, limit: 1).first {
+            settingsHistory.append(firstSettings)
+        }
+
+        guard !settingsHistory.isEmpty else {
+            return []
+        }
+
+        // Order from oldest to newest
+        settingsHistory.reverse()
+
+        // Find all valid, non-repeat insulin sensitivity schedules in settings
+        var lastSchedule: InsulinSensitivitySchedule? = nil
+        let schedules: [(date: Date, schedule: InsulinSensitivitySchedule)] = settingsHistory.compactMap { settings in
+            if let schedule = settings.insulinSensitivitySchedule, schedule != lastSchedule {
+                lastSchedule = schedule
+                return (date: settings.date, schedule: schedule)
+            } else {
+                return nil
+            }
+        }
+
+        var idx = schedules.startIndex
+        var date = startDate
+        var items = [AbsoluteScheduleValue<LoopQuantity>]()
+        while date < endDate {
+            let scheduleActiveEnd: Date
+            if idx+1 < schedules.endIndex {
+                scheduleActiveEnd = schedules[idx+1].date
+            } else {
+                scheduleActiveEnd = endDate
+            }
+
+            let schedule: InsulinSensitivitySchedule = schedules[idx].schedule
+
+            let absoluteScheduleValues = schedule.truncatingBetween(start: date, end: scheduleActiveEnd).map {
+                AbsoluteScheduleValue(
+                    startDate: $0.startDate,
+                    endDate: $0.endDate,
+                    value: LoopQuantity(unit: schedule.unit, doubleValue: $0.value))
+            }
+
+            items.append(contentsOf: absoluteScheduleValues)
+            date = scheduleActiveEnd
+            idx += 1
+        }
+
+        return items
+    }
+
+    public func getCarbRatioHistory(startDate: Date, endDate: Date) async throws -> [AbsoluteScheduleValue<Double>] {
+        // Get any settings changes during the period
+        var settingsHistory = try await getStoredSettings(start: startDate, end: endDate)
+
+        // Also need to get the one in effect before the start of the period
+        if let firstSettings = try await getStoredSettings(end: startDate, limit: 1).first {
+            settingsHistory.append(firstSettings)
+        }
+
+        guard !settingsHistory.isEmpty else {
+            return []
+        }
+
+        // Order from oldest to newest
+        settingsHistory.reverse()
+
+        // Find all valid, non-repeat basal rate schedules in settings
+        var lastSchedule: CarbRatioSchedule? = nil
+        let schedules: [(date: Date, schedule: CarbRatioSchedule)] = settingsHistory.compactMap { settings in
+            if let schedule = settings.carbRatioSchedule, schedule != lastSchedule {
+                lastSchedule = schedule
+                return (date: settings.date, schedule: schedule)
+            } else {
+                return nil
+            }
+        }
+
+        guard !settingsHistory.isEmpty else {
+            return []
+        }
+
+        var idx = schedules.startIndex
+        var date = startDate
+        var items = [AbsoluteScheduleValue<Double>]()
+        while date < endDate {
+            let scheduleActiveEnd: Date
+            if idx+1 < schedules.endIndex {
+                scheduleActiveEnd = schedules[idx+1].date
+            } else {
+                scheduleActiveEnd = endDate
+            }
+
+            let schedule = schedules[idx].schedule
+
+            let absoluteScheduleValues = schedule.truncatingBetween(start: date, end: scheduleActiveEnd)
+
+            items.append(contentsOf: absoluteScheduleValues)
+            date = scheduleActiveEnd
+            idx += 1
+        }
+
+        return items
+    }
+
+    public func getDosingLimits(at date: Date) async throws -> DosingLimits {
+        // Get the one in effect before the given date. The underlying query already sorts by date descending.
+        let settings = try await getStoredSettings(end: date, limit: 1).first
+        return DosingLimits(
+            suspendThreshold: settings?.suspendThreshold?.quantity,
+            maxBolus: settings?.maximumBolus,
+            maxBasalRate: settings?.maximumBasalRatePerHour)
+    }
+}
+
+public struct DosingLimits {
+    public var suspendThreshold: LoopQuantity?
+    public var maxBolus: Double?
+    public var maxBasalRate: Double?
+
+    public init(suspendThreshold: LoopQuantity? = nil, maxBolus: Double? = nil, maxBasalRate: Double? = nil) {
+        self.suspendThreshold = suspendThreshold
+        self.maxBolus = maxBolus
+        self.maxBasalRate = maxBasalRate
+    }
+}
+

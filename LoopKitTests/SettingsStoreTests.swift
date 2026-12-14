@@ -98,6 +98,33 @@ class SettingsStorePersistenceTests: PersistenceControllerTestCase, SettingsStor
     
     // MARK: -
 
+    func testGetStoredSettingsSeesWritesAndPurges() async throws {
+        let settingsStore = SettingsStore(store: cacheStore, expireAfter: .hours(24))
+        let now = Date()
+        for hours in [3.0, 2.0, 1.0] {
+            await settingsStore.storeSettings(StoredSettings(date: now.addingTimeInterval(-.hours(hours)), maximumBolus: hours))
+        }
+
+        var stored = try await settingsStore.getStoredSettings()
+        XCTAssertEqual(stored.map(\.maximumBolus), [1, 2, 3])
+        stored = try await settingsStore.getStoredSettings(start: now.addingTimeInterval(-.hours(2.5)), end: now.addingTimeInterval(-.hours(0.5)))
+        XCTAssertEqual(stored.map(\.maximumBolus), [1, 2])
+        stored = try await settingsStore.getStoredSettings(end: now.addingTimeInterval(-.hours(1.5)), limit: 1)
+        XCTAssertEqual(stored.map(\.maximumBolus), [2])
+
+        await settingsStore.storeSettings(StoredSettings(date: now, maximumBolus: 0))
+        stored = try await settingsStore.getStoredSettings(limit: 2)
+        XCTAssertEqual(stored.map(\.maximumBolus), [0, 1])
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            settingsStore.purgeSettings(before: now.addingTimeInterval(-.hours(1.5))) { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+        }
+        stored = try await settingsStore.getStoredSettings()
+        XCTAssertEqual(stored.map(\.maximumBolus), [0, 1])
+    }
+
     func testSettingsObjectEncodable() throws {
         cacheStore.managedObjectContext.performAndWait {
             do {
@@ -284,6 +311,7 @@ class SettingsStorePersistenceTests: PersistenceControllerTestCase, SettingsStor
         },
         "id" : "2A67A303-5203-4CB8-8263-79498265368E",
         "name" : "Apple",
+        "repeatOptions" : 0,
         "settings" : {
           "insulinNeedsScaleFactor" : 2,
           "targetRangeInMgdl" : {
@@ -291,26 +319,13 @@ class SettingsStorePersistenceTests: PersistenceControllerTestCase, SettingsStor
             "minValue" : 130
           }
         },
-        "symbol" : "🍎"
+        "symbol" : {
+          "symbolType" : "emoji",
+          "tint" : null,
+          "value" : "🍎"
+        }
       }
     ],
-    "preMealOverride" : {
-      "actualEnd" : {
-        "type" : "natural"
-      },
-      "context" : "preMeal",
-      "duration" : "indefinite",
-      "enactTrigger" : "local",
-      "settings" : {
-        "insulinNeedsScaleFactor" : 0.5,
-        "targetRangeInMgdl" : {
-          "maxValue" : 90,
-          "minValue" : 80
-        }
-      },
-      "startDate" : "2020-05-14T14:38:39Z",
-      "syncIdentifier" : "2A67A303-5203-1234-8263-79498265368E"
-    },
     "preMealTargetRange" : {
       "maxValue" : 90,
       "minValue" : 80
@@ -325,40 +340,11 @@ class SettingsStorePersistenceTests: PersistenceControllerTestCase, SettingsStor
       "softwareVersion" : "Pump Software Version",
       "udiDeviceIdentifier" : "Pump UDI Device Identifier"
     },
-    "scheduleOverride" : {
-      "actualEnd" : {
-        "type" : "natural"
-      },
-      "context" : "preMeal",
-      "duration" : {
-        "finite" : {
-          "duration" : 3600
-        }
-      },
-      "enactTrigger" : {
-        "remote" : {
-          "address" : "127.0.0.1"
-        }
-      },
-      "settings" : {
-        "insulinNeedsScaleFactor" : 1.5,
-        "targetRangeInMgdl" : {
-          "maxValue" : 120,
-          "minValue" : 110
-        }
-      },
-      "startDate" : "2020-05-14T14:48:19Z",
-      "syncIdentifier" : "2A67A303-1234-4CB8-8263-79498265368E"
-    },
     "suspendThreshold" : {
       "unit" : "mg/dL",
       "value" : 75
     },
-    "syncIdentifier" : "2A67A303-1234-4CB8-1234-79498265368E",
-    "workoutTargetRange" : {
-      "maxValue" : 160,
-      "minValue" : 150
-    }
+    "syncIdentifier" : "2A67A303-1234-4CB8-1234-79498265368E"
   },
   "date" : "2100-01-02T03:03:00Z",
   "modificationCounter" : 123
@@ -686,9 +672,9 @@ class SettingsStoreCriticalEventLogTests: PersistenceControllerTestCase {
                                           progress: progress))
         XCTAssertEqual(outputStream.string, """
 [
-{"data":{"automaticDosingStrategy":0,"bloodGlucoseUnit":"mg/dL","controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:08:00.000Z","dosingEnabled":false,"syncIdentifier":"18CF3948-0B3D-4B12-8BFE-14986B0E6784"},"date":"2100-01-02T03:08:00.000Z","modificationCounter":1},
-{"data":{"automaticDosingStrategy":0,"bloodGlucoseUnit":"mg/dL","controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:04:00.000Z","dosingEnabled":false,"syncIdentifier":"2B03D96C-6F5D-4140-99CD-80C3E64D6010"},"date":"2100-01-02T03:04:00.000Z","modificationCounter":3},
-{"data":{"automaticDosingStrategy":0,"bloodGlucoseUnit":"mg/dL","controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:06:00.000Z","dosingEnabled":false,"syncIdentifier":"FF1C4F01-3558-4FB2-957E-FA1522C4735E"},"date":"2100-01-02T03:06:00.000Z","modificationCounter":4}
+{"data":{"automaticDosingStrategy":0,"bloodGlucoseUnit":"mg/dL","controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:08:00.000Z","dosingEnabled":false,"overridePresets":[],"syncIdentifier":"18CF3948-0B3D-4B12-8BFE-14986B0E6784"},"date":"2100-01-02T03:08:00.000Z","modificationCounter":1},
+{"data":{"automaticDosingStrategy":0,"bloodGlucoseUnit":"mg/dL","controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:04:00.000Z","dosingEnabled":false,"overridePresets":[],"syncIdentifier":"2B03D96C-6F5D-4140-99CD-80C3E64D6010"},"date":"2100-01-02T03:04:00.000Z","modificationCounter":3},
+{"data":{"automaticDosingStrategy":0,"bloodGlucoseUnit":"mg/dL","controllerTimeZone":{"identifier":"America/Los_Angeles"},"date":"2100-01-02T03:06:00.000Z","dosingEnabled":false,"overridePresets":[],"syncIdentifier":"FF1C4F01-3558-4FB2-957E-FA1522C4735E"},"date":"2100-01-02T03:06:00.000Z","modificationCounter":4}
 ]
 """
         )
@@ -895,6 +881,7 @@ class StoredSettingsCodableTests: XCTestCase {
       },
       "id" : "2A67A303-5203-4CB8-8263-79498265368E",
       "name" : "Apple",
+      "repeatOptions" : 0,
       "settings" : {
         "insulinNeedsScaleFactor" : 2,
         "targetRangeInMgdl" : {
@@ -902,26 +889,13 @@ class StoredSettingsCodableTests: XCTestCase {
           "minValue" : 130
         }
       },
-      "symbol" : "🍎"
+      "symbol" : {
+        "symbolType" : "emoji",
+        "tint" : null,
+        "value" : "🍎"
+      }
     }
   ],
-  "preMealOverride" : {
-    "actualEnd" : {
-      "type" : "natural"
-    },
-    "context" : "preMeal",
-    "duration" : "indefinite",
-    "enactTrigger" : "local",
-    "settings" : {
-      "insulinNeedsScaleFactor" : 0.5,
-      "targetRangeInMgdl" : {
-        "maxValue" : 90,
-        "minValue" : 80
-      }
-    },
-    "startDate" : "2020-05-14T14:38:39Z",
-    "syncIdentifier" : "2A67A303-5203-1234-8263-79498265368E"
-  },
   "preMealTargetRange" : {
     "maxValue" : 90,
     "minValue" : 80
@@ -936,98 +910,16 @@ class StoredSettingsCodableTests: XCTestCase {
     "softwareVersion" : "Pump Software Version",
     "udiDeviceIdentifier" : "Pump UDI Device Identifier"
   },
-  "scheduleOverride" : {
-    "actualEnd" : {
-      "type" : "natural"
-    },
-    "context" : "preMeal",
-    "duration" : {
-      "finite" : {
-        "duration" : 3600
-      }
-    },
-    "enactTrigger" : {
-      "remote" : {
-        "address" : "127.0.0.1"
-      }
-    },
-    "settings" : {
-      "insulinNeedsScaleFactor" : 1.5,
-      "targetRangeInMgdl" : {
-        "maxValue" : 120,
-        "minValue" : 110
-      }
-    },
-    "startDate" : "2020-05-14T14:48:19Z",
-    "syncIdentifier" : "2A67A303-1234-4CB8-8263-79498265368E"
-  },
   "suspendThreshold" : {
     "unit" : "mg/dL",
     "value" : 75
   },
-  "syncIdentifier" : "2A67A303-1234-4CB8-1234-79498265368E",
-  "workoutTargetRange" : {
-    "maxValue" : 160,
-    "minValue" : 150
-  }
+  "syncIdentifier" : "2A67A303-1234-4CB8-1234-79498265368E"
 }
 """
         )
     }
     
-    func testDecodesSettingsWithPresetsFromNextDev() throws {
-        let json = """
-{
-  "basalRateSchedule" : {
-    "items" : [ { "startTime" : 0, "value" : 1.15 } ],
-    "referenceTimeInterval" : 0,
-    "repeatInterval" : 86400,
-    "timeZone" : { "identifier" : "America/Chicago" }
-  },
-  "bloodGlucoseUnit" : "mg/dL",
-  "controllerTimeZone" : { "identifier" : "America/Chicago" },
-  "date" : "2026-10-20T19:02:37Z",
-  "dosingEnabled" : true,
-  "overridePresets" : [
-    {
-      "duration" : { "finite" : { "duration" : 10800 } },
-      "id" : "9140B20E-496A-4D0B-9F1F-90BE6F0F68D6",
-      "name" : "football",
-      "repeatOptions" : 0,
-      "settings" : { "targetRangeInMgdl" : { "maxValue" : 130, "minValue" : 120 } },
-      "symbol" : { "symbolType" : "emoji", "value" : "🏈" }
-    },
-    {
-      "duration" : "indefinite",
-      "id" : "not a uuid",
-      "name" : "unreadable",
-      "settings" : { },
-      "symbol" : "🏃"
-    },
-    {
-      "duration" : { "finite" : { "duration" : 7200 } },
-      "id" : "3DC69BC4-DBC1-411D-9FBE-D5CA3223B050",
-      "name" : "no symbol",
-      "repeatOptions" : 0,
-      "settings" : { "insulinNeedsScaleFactor" : 1, "targetRangeInMgdl" : { "maxValue" : 115, "minValue" : 105 } }
-    },
-    {
-      "duration" : "indefinite",
-      "id" : "5B1C6E0A-2F1D-4E7B-9C3A-8D2E1F0A4B6C",
-      "name" : "system image",
-      "settings" : { "insulinNeedsScaleFactor" : 0.8 },
-      "symbol" : { "symbolType" : "systemImage", "value" : "figure.run" }
-    }
-  ],
-  "syncIdentifier" : "BDF73A2F-B357-4933-9077-FD00319DCEAF"
-}
-"""
-        let decoded = try decoder.decode(StoredSettings.self, from: Data(json.utf8))
-        XCTAssertEqual(decoded.basalRateSchedule?.items, [RepeatingScheduleValue(startTime: 0, value: 1.15)])
-        XCTAssertEqual(decoded.overridePresets?.map(\.name), ["football", "no symbol", "system image"])
-        XCTAssertEqual(decoded.overridePresets?.map(\.symbol), ["🏈", "", ""])
-    }
-
     private func assertStoredSettingsCodable(_ original: StoredSettings, encodesJSON string: String) throws {
         let data = try encoder.encode(original)
         XCTAssertEqual(String(data: data, encoding: .utf8), string)
@@ -1065,30 +957,13 @@ fileprivate extension StoredSettings {
                                                                                                       start: dateFormatter.date(from: "2020-05-14T12:48:15Z")!,
                                                                                                       end: dateFormatter.date(from: "2020-05-14T14:48:15Z")!))
         let preMealTargetRange = DoubleRange(minValue: 80.0, maxValue: 90.0).quantityRange(for: .milligramsPerDeciliter)
-        let workoutTargetRange = DoubleRange(minValue: 150.0, maxValue: 160.0).quantityRange(for: .milligramsPerDeciliter)
-        let overridePresets = [TemporaryScheduleOverridePreset(id: UUID(uuidString: "2A67A303-5203-4CB8-8263-79498265368E")!,
+        let overridePresets = [TemporaryPreset(id: "2A67A303-5203-4CB8-8263-79498265368E",
                                                                symbol: "🍎",
                                                                name: "Apple",
-                                                               settings: TemporaryScheduleOverrideSettings(unit: .milligramsPerDeciliter,
+                                                               settings: TemporaryPresetSettings(unit: .milligramsPerDeciliter,
                                                                                                            targetRange: DoubleRange(minValue: 130.0, maxValue: 140.0),
                                                                                                            insulinNeedsScaleFactor: 2.0),
                                                                duration: .finite(.minutes(60)))]
-        let scheduleOverride = TemporaryScheduleOverride(context: .preMeal,
-                                                         settings: TemporaryScheduleOverrideSettings(unit: .milligramsPerDeciliter,
-                                                                                                     targetRange: DoubleRange(minValue: 110.0, maxValue: 120.0),
-                                                                                                     insulinNeedsScaleFactor: 1.5),
-                                                         startDate: dateFormatter.date(from: "2020-05-14T14:48:19Z")!,
-                                                         duration: .finite(.minutes(60)),
-                                                         enactTrigger: .remote("127.0.0.1"),
-                                                         syncIdentifier: UUID(uuidString: "2A67A303-1234-4CB8-8263-79498265368E")!)
-        let preMealOverride = TemporaryScheduleOverride(context: .preMeal,
-                                                        settings: TemporaryScheduleOverrideSettings(unit: .milligramsPerDeciliter,
-                                                                                                    targetRange: DoubleRange(minValue: 80.0, maxValue: 90.0),
-                                                                                                    insulinNeedsScaleFactor: 0.5),
-                                                        startDate: dateFormatter.date(from: "2020-05-14T14:38:39Z")!,
-                                                        duration: .indefinite,
-                                                        enactTrigger: .local,
-                                                        syncIdentifier: UUID(uuidString: "2A67A303-5203-1234-8263-79498265368E")!)
         let maximumBasalRatePerHour = 3.5
         let maximumBolus = 10.0
         let suspendThreshold = GlucoseThreshold(unit: .milligramsPerDeciliter, value: 75.0)
@@ -1104,7 +979,7 @@ fileprivate extension StoredSettings {
                                                                                  RepeatingScheduleValue(startTime: .hours(3), value: 40.0),
                                                                                  RepeatingScheduleValue(startTime: .hours(15), value: 50.0)],
                                                                     timeZone: scheduleTimeZone)
-        let carbRatioSchedule = CarbRatioSchedule(unit: .gram(),
+        let carbRatioSchedule = CarbRatioSchedule(unit: .gram,
                                                   dailyItems: [RepeatingScheduleValue(startTime: .hours(0), value: 15.0),
                                                                RepeatingScheduleValue(startTime: .hours(9), value: 14.0),
                                                                RepeatingScheduleValue(startTime: .hours(20), value: 18.0)],
@@ -1145,17 +1020,14 @@ fileprivate extension StoredSettings {
                                   softwareVersion: "Pump Software Version",
                                   localIdentifier: "Pump Local Identifier",
                                   udiDeviceIdentifier: "Pump UDI Device Identifier")
-        let bloodGlucoseUnit = HKUnit.milligramsPerDeciliter
+        let bloodGlucoseUnit = LoopUnit.milligramsPerDeciliter
 
         return StoredSettings(date: dateFormatter.date(from: "2020-05-14T22:48:15Z")!,
                               controllerTimeZone: controllerTimeZone,
                               dosingEnabled: dosingEnabled,
                               glucoseTargetRangeSchedule: glucoseTargetRangeSchedule,
                               preMealTargetRange: preMealTargetRange,
-                              workoutTargetRange: workoutTargetRange,
                               overridePresets: overridePresets,
-                              scheduleOverride: scheduleOverride,
-                              preMealOverride: preMealOverride,
                               maximumBasalRatePerHour: maximumBasalRatePerHour,
                               maximumBolus: maximumBolus,
                               suspendThreshold: suspendThreshold,

@@ -22,6 +22,25 @@ public struct PumpStatusHighlight: DeviceStatusHighlight, Equatable {
     }
 }
 
+extension PumpStatusHighlight {
+    public func isEqual(to other: PumpStatusHighlight) -> Bool {
+        return self.localizedMessage == other.localizedMessage &&
+            self.imageName == other.imageName &&
+            self.state == other.state
+    }
+}
+
+extension Optional where Wrapped == PumpStatusHighlight {
+    public func isEqual(to other: Wrapped?) -> Bool {
+        switch (self, other) {
+        case (.none, .none): return true
+        case (.none, .some): return false
+        case (.some, .none): return false
+        case (.some(let self), .some(let other)): return self.isEqual(to: other)
+        }
+    }
+}
+
 public struct PumpLifecycleProgress: DeviceLifecycleProgress, Equatable {
     public var percentComplete: Double
 
@@ -31,6 +50,12 @@ public struct PumpLifecycleProgress: DeviceLifecycleProgress, Equatable {
         self.percentComplete = percentComplete
         self.progressState = progressState
     }
+}
+
+/// The current reservoir measurement, including pumps that report only a lower bound.
+public enum ReservoirLevel: Equatable, Codable {
+    case measured(units: Double)
+    case aboveThreshold(units: Double)
 }
 
 public struct PumpManagerStatus: Equatable {
@@ -43,6 +68,7 @@ public struct PumpManagerStatus: Equatable {
         case suspending
         case suspended(_ at: Date)
         case resuming
+        case pumpInoperable
 
         public var isSuspended: Bool {
             if case .suspended = self {
@@ -70,6 +96,9 @@ public struct PumpManagerStatus: Equatable {
 
     public var deliveryIsUncertain: Bool
 
+    /// The current pump's reservoir level; nil when no current measurement is available.
+    public var reservoirLevel: ReservoirLevel?
+
     public init(
         timeZone: TimeZone,
         device: HKDevice,
@@ -77,7 +106,8 @@ public struct PumpManagerStatus: Equatable {
         basalDeliveryState: BasalDeliveryState?,
         bolusState: BolusState,
         insulinType: InsulinType?,
-        deliveryIsUncertain: Bool = false
+        deliveryIsUncertain: Bool = false,
+        reservoirLevel: ReservoirLevel? = nil
     ) {
         self.timeZone = timeZone
         self.device = device
@@ -86,6 +116,7 @@ public struct PumpManagerStatus: Equatable {
         self.bolusState = bolusState
         self.insulinType = insulinType
         self.deliveryIsUncertain = deliveryIsUncertain
+        self.reservoirLevel = reservoirLevel
     }
 }
 
@@ -99,6 +130,7 @@ extension PumpManagerStatus: Codable {
         self.bolusState = try container.decode(BolusState.self, forKey: .bolusState)
         self.insulinType = try container.decodeIfPresent(InsulinType.self, forKey: .insulinType)
         self.deliveryIsUncertain = try container.decode(Bool.self, forKey: .deliveryIsUncertain)
+        self.reservoirLevel = try container.decodeIfPresent(ReservoirLevel.self, forKey: .reservoirLevel)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -110,6 +142,7 @@ extension PumpManagerStatus: Codable {
         try container.encode(bolusState, forKey: .bolusState)
         try container.encodeIfPresent(insulinType, forKey: .insulinType)
         try container.encode(deliveryIsUncertain, forKey: .deliveryIsUncertain)
+        try container.encodeIfPresent(reservoirLevel, forKey: .reservoirLevel)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -120,6 +153,7 @@ extension PumpManagerStatus: Codable {
         case bolusState
         case insulinType
         case deliveryIsUncertain
+        case reservoirLevel
     }
 }
 
@@ -175,6 +209,9 @@ extension PumpManagerStatus.BasalDeliveryState: Codable {
         case .resuming:
             var container = encoder.singleValueContainer()
             try container.encode(CodableKeys.resuming.rawValue)
+        case .pumpInoperable:
+            var container = encoder.singleValueContainer()
+            try container.encode(CodableKeys.pumpInoperable.rawValue)
         }
     }
 
@@ -198,6 +235,7 @@ extension PumpManagerStatus.BasalDeliveryState: Codable {
         case suspending
         case suspended
         case resuming
+        case pumpInoperable
     }
 }
 

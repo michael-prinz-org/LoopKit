@@ -37,10 +37,24 @@ class CGMManagerStatusCodableTests: XCTestCase {
     "udiDeviceIdentifier" : "U0D1I2"
   },
   "hasValidSensorSession" : true,
+  "inSensorWarmup" : false,
+  "isInoperable" : false,
   "lastCommunicationDate" : "2020-05-14T15:56:09Z"
 }
 """
         )
+    }
+
+    func testDecodeWithoutWarmupAndInoperable() throws {
+        let data = """
+{
+  "hasValidSensorSession" : true
+}
+""".data(using: .utf8)!
+        let decoded = try decoder.decode(CGMManagerStatus.self, from: data)
+        XCTAssertTrue(decoded.hasValidSensorSession)
+        XCTAssertFalse(decoded.inSensorWarmup)
+        XCTAssertFalse(decoded.isInoperable)
     }
 
     private func assertCGMManagerStatusCodable(_ original: CGMManagerStatus, encodesJSON string: String) throws {
