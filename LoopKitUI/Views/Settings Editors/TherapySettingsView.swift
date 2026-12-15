@@ -33,19 +33,16 @@ public struct TherapySettingsView: View {
         
     private let actionButton: ActionButton?
     private let headerContent: AnyView?
-    private let additionalContent: AnyView?
 
-    /// `headerContent` is shown as the first card, `additionalContent` as the last card (settings mode only).
+    /// `headerContent` is shown as the first card.
     public init(mode: SettingsPresentationMode,
                 viewModel: TherapySettingsViewModel,
                 actionButton: ActionButton? = nil,
-                headerContent: AnyView? = nil,
-                additionalContent: AnyView? = nil) {
+                headerContent: AnyView? = nil) {
         self.mode = mode
         self.viewModel = viewModel
         self.actionButton = actionButton
         self.headerContent = headerContent
-        self.additionalContent = additionalContent
     }
         
     public var body: some View {
@@ -112,9 +109,6 @@ public struct TherapySettingsView: View {
         cards.append(basalRatesSection)
         cards.append(deliveryLimitsSection)
         cards.append(insulinSensitivitiesSection)
-        if mode == .settings, let additionalContent = additionalContent {
-            cards.append(Card { additionalContent })
-        }
 
         return CardStack(cards: cards)
     }

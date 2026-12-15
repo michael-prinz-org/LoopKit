@@ -364,3 +364,12 @@ public protocol PumpDeliveryOdometer {
     /// when it reported none. A controller's own bolus state knows only the boluses it started.
     var bolusUnderWayEndsAt: Date? { get }
 }
+
+/// A pump manager that counts how often the pod was woken for communication, for display (e.g. on the
+/// watch). Adopted by OmnipodKit; the count belongs to the current pod.
+public protocol PodWakeUpReporting: AnyObject {
+    /// Wake-ups of the current pod; 0 without a pod.
+    var podWakeUpCount: Int { get }
+    /// When the current pod was last woken; nil before its first wake-up.
+    var lastPodWakeUpDate: Date? { get }
+}
