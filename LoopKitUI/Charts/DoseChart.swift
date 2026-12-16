@@ -17,6 +17,9 @@ fileprivate struct DosePointsCache {
     let basalReduction: [ChartPoint]
     /// The reduced basal bars to fill, each one closed at the zero line.
     let basalReductionFill: [ChartPoint]
+    /// The points a long press snaps to, sorted by date: each bolus, and both ends of each reduced basal bar,
+    /// at the place they are drawn and labelled with the dose (U) or the net basal rate (U/hour).
+    let highlight: [ChartPoint]
 }
 
 public class DoseChart: ChartProviding {
@@ -47,11 +50,14 @@ public class DoseChart: ChartProviding {
     }
 
     public private(set) var endDate: Date?
+
+    private var doseChartCache: ChartPointsTouchHighlightLayerViewCache?
 }
 
 public extension DoseChart {
     func didReceiveMemoryWarning() {
         pointsCache = nil
+        doseChartCache = nil
     }
 
     func generate(withFrame frame: CGRect, xAxisModel: ChartAxisModel, xAxisValues: [ChartAxisValue], axisLabelSettings: ChartLabelSettings, guideLinesLayerSettings: ChartGuideLinesLayerSettings, colors: ChartColorPalette, chartSettings: ChartSettings, labelsWidthY: CGFloat, gestureRecognizer: UIGestureRecognizer?, traitCollection: UITraitCollection, highlightLabelOffsetY: CGFloat) -> Chart
@@ -122,9 +128,24 @@ public extension DoseChart {
         // Grid lines
         let gridLayer = ChartGuideLinesForValuesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, settings: guideLinesLayerSettings, axisValuesX: Array(xAxisValues.dropFirst().dropLast()), axisValuesY: yAxisValues)
 
+        // Long press: show the dose or rate nearest the finger, as the glucose chart does
+        if gestureRecognizer != nil {
+            doseChartCache = ChartPointsTouchHighlightLayerViewCache(
+                xAxisLayer: xAxisLayer,
+                yAxisLayer: yAxisLayer,
+                axisLabelSettings: axisLabelSettings,
+                chartPoints: points.highlight,
+                tintColor: colors.insulinTint,
+                backgroundColor: colors.background,
+                highlightLabelOffsetY: highlightLabelOffsetY,
+                gestureRecognizer: gestureRecognizer
+            )
+        }
+
         let layers: [ChartLayer?] = [
             gridLayer,
             nowLineLayer(xAxisLayer: xAxisLayer, yAxisLayer: yAxisLayer, color: colors.insulinTint),
+            doseChartCache?.highlightLayer,
             basalReductionArea,
             basalReductionLine,
             manualBolusLayer,
@@ -140,11 +161,13 @@ public extension DoseChart {
         }
         
         let dateFormatter = DateFormatter(timeStyle: .short)
+        let doseFormatter = NumberFormatter.dose
 
         var autoBolusPoints = [ChartPoint]()
         var manualBolusPoints = [ChartPoint]()
         var basalReductionPoints = [ChartPoint]()
         var basalReductionFillPoints = [ChartPoint]()
+        var highlightPoints = [ChartPoint]()
 
         for entry in doseEntries {
             if let reduction = entry.basalReductionFraction, entry.endDate > startDate {
@@ -160,25 +183,62 @@ public extension DoseChart {
                 ]
                 basalReductionFillPoints += bar
                 basalReductionPoints += bar
+
+                // As the legacy chart did: the rate net of the schedule, negative here
+                let rate = DoseHighlightAxisValue(position: -reduction, value: entry.netBasalUnits / entry.endDate.timeIntervalSince(entry.startDate).hours, unitString: "U/hour", formatter: doseFormatter)
+                highlightPoints += [ChartPoint(x: startX, y: rate), ChartPoint(x: endX, y: rate)]
             } else if entry.type == .bolus && entry.netBasalUnits > 0 {
                 let x = ChartAxisValueDate(date: entry.startDate, formatter: dateFormatter)
+                let position = entry.automatic == true ? 0.5 : 1.5
+                let point = ChartPoint(x: x, y: ChartAxisValue(scalar: position))
 
                 if entry.automatic == true {
-                    let point = ChartPoint(x: x, y: ChartAxisValue(scalar: 0.5))
                     autoBolusPoints.append(point)
                 } else {
-                    let point = ChartPoint(x: x, y: ChartAxisValue(scalar: 1.5))
                     manualBolusPoints.append(point)
                 }
+
+                // The units delivered (or programmed, while delivery is unknown)
+                let units = DoseHighlightAxisValue(position: position, value: entry.netBasalUnits, unitString: "U", formatter: doseFormatter)
+                highlightPoints.append(ChartPoint(x: x, y: units))
             }
         }
-        
-        let pointsCache = DosePointsCache(autoBolus: autoBolusPoints, manualBolus: manualBolusPoints, basalReduction: basalReductionPoints, basalReductionFill: basalReductionFillPoints)
+
+        // The highlight finds the nearest point by binary search, so it needs them in date order
+        highlightPoints.sort { $0.x.scalar < $1.x.scalar }
+
+        let pointsCache = DosePointsCache(autoBolus: autoBolusPoints, manualBolus: manualBolusPoints, basalReduction: basalReductionPoints, basalReductionFill: basalReductionFillPoints, highlight: highlightPoints)
         self.pointsCache = pointsCache
         return pointsCache
     }
 }
 
+/// A y value for the long-press highlight: it sits where the dose is drawn (`position`, on the chart's own scale),
+/// and its label reads the dose itself (`value` with its unit).
+fileprivate final class DoseHighlightAxisValue: ChartAxisValueDouble {
+    let value: Double
+    let unitString: String?
+
+    init(position: Double, value: Double, unitString: String?, formatter: NumberFormatter) {
+        self.value = value
+        self.unitString = unitString
+        super.init(position, formatter: formatter)
+    }
+
+    /// The highlight takes the number from a copy and the unit from what the description adds to it,
+    /// so a copy keeps the value and leaves out the unit, as ChartAxisValueDoubleLog does.
+    override func copy(_ scalar: Double) -> DoseHighlightAxisValue {
+        DoseHighlightAxisValue(position: scalar, value: value, unitString: nil, formatter: formatter)
+    }
+
+    override var description: String {
+        let number = formatter.string(from: NSNumber(value: value)) ?? ""
+        guard let unitString else {
+            return number
+        }
+        return number + " " + unitString
+    }
+}
 
 private extension DoseEntry {
     /// The share of the scheduled basal rate not delivered, from just above 0 up to 1 (none delivered),
