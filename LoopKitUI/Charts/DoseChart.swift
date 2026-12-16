@@ -13,6 +13,10 @@ import UIKit
 fileprivate struct DosePointsCache {
     let autoBolus: [ChartPoint]
     let manualBolus: [ChartPoint]
+    /// The outline of the reduced basal bars, along the zero line between them.
+    let basalReduction: [ChartPoint]
+    /// The reduced basal bars to fill, each one closed at the zero line.
+    let basalReductionFill: [ChartPoint]
 }
 
 public class DoseChart: ChartProviding {
@@ -59,7 +63,9 @@ public extension DoseChart {
         
         let points = generateDosePoints(startDate: startDate)
         
+        // Below 0: basal reduced from the schedule, down to -1 when none is delivered.
         let yAxisValues: [ChartAxisValue] = [
+            ChartAxisValue(scalar: -1),
             ChartAxisValue(scalar: 0),
             ChartAxisValue(scalar: 1),
             ChartAxisValue(scalar: 2)
@@ -71,6 +77,28 @@ public extension DoseChart {
 
         let (xAxisLayer, yAxisLayer, innerFrame) = (coordsSpace.xAxisLayer, coordsSpace.yAxisLayer, coordsSpace.chartInnerFrame)
         
+        // Reduced basal bars, hanging from the zero line: as wide as the reduction lasted,
+        // as deep as the share of the scheduled rate not delivered.
+        let basalReductionArea: ChartLayer?
+        let basalReductionLine: ChartLayer?
+
+        if points.basalReduction.count > 0 {
+            basalReductionArea = ChartPointsFillsLayer(
+                xAxis: xAxisLayer.axis,
+                yAxis: yAxisLayer.axis,
+                fills: [ChartPointsFill(
+                    chartPoints: points.basalReductionFill,
+                    fillColor: colors.insulinTint.withAlphaComponent(0.5),
+                    createContainerPoints: false
+                )]
+            )
+            let lineModel = ChartLineModel(chartPoints: points.basalReduction, lineColor: colors.insulinTint, lineWidth: 2, animDuration: 0, animDelay: 0)
+            basalReductionLine = ChartPointsLineLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, lineModels: [lineModel])
+        } else {
+            basalReductionArea = nil
+            basalReductionLine = nil
+        }
+
         // Manual bolus points
         let manualBolusPointSize: Double = 18
         let manualBolusLayer: ManualBolusDoseChartLayer<ChartPoint>?
@@ -97,6 +125,8 @@ public extension DoseChart {
         let layers: [ChartLayer?] = [
             gridLayer,
             nowLineLayer(xAxisLayer: xAxisLayer, yAxisLayer: yAxisLayer, color: colors.insulinTint),
+            basalReductionArea,
+            basalReductionLine,
             manualBolusLayer,
             autoBolusLayer
         ]
@@ -113,9 +143,24 @@ public extension DoseChart {
 
         var autoBolusPoints = [ChartPoint]()
         var manualBolusPoints = [ChartPoint]()
-        
+        var basalReductionPoints = [ChartPoint]()
+        var basalReductionFillPoints = [ChartPoint]()
+
         for entry in doseEntries {
-            if entry.type == .bolus && entry.netBasalUnits > 0 {
+            if let reduction = entry.basalReductionFraction, entry.endDate > startDate {
+                let startX = ChartAxisValueDate(date: max(startDate, entry.startDate), formatter: dateFormatter)
+                let endX = ChartAxisValueDate(date: entry.endDate, formatter: dateFormatter)
+                let zero = ChartAxisValue(scalar: 0)
+                let value = ChartAxisValue(scalar: -reduction)
+                let bar = [
+                    ChartPoint(x: startX, y: zero),
+                    ChartPoint(x: startX, y: value),
+                    ChartPoint(x: endX, y: value),
+                    ChartPoint(x: endX, y: zero)
+                ]
+                basalReductionFillPoints += bar
+                basalReductionPoints += bar
+            } else if entry.type == .bolus && entry.netBasalUnits > 0 {
                 let x = ChartAxisValueDate(date: entry.startDate, formatter: dateFormatter)
 
                 if entry.automatic == true {
@@ -128,8 +173,28 @@ public extension DoseChart {
             }
         }
         
-        let pointsCache = DosePointsCache(autoBolus: autoBolusPoints, manualBolus: manualBolusPoints)
+        let pointsCache = DosePointsCache(autoBolus: autoBolusPoints, manualBolus: manualBolusPoints, basalReduction: basalReductionPoints, basalReductionFill: basalReductionFillPoints)
         self.pointsCache = pointsCache
         return pointsCache
+    }
+}
+
+
+private extension DoseEntry {
+    /// The share of the scheduled basal rate not delivered, from just above 0 up to 1 (none delivered),
+    /// for a temp basal or suspension below the schedule; nil for any other dose.
+    var basalReductionFraction: Double? {
+        guard type == .tempBasal || type == .suspend,
+              endDate > startDate,
+              let scheduled = scheduledBasalRate?.doubleValue(for: DoseEntry.unitsPerHour),
+              scheduled > 0
+        else {
+            return nil
+        }
+        let reduction = -netBasalUnitsPerHour / scheduled
+        guard reduction > .ulpOfOne else {
+            return nil
+        }
+        return min(reduction, 1)
     }
 }
