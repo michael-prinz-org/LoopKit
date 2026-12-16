@@ -32,17 +32,13 @@ public struct TherapySettingsView: View {
     @State var viewModel: TherapySettingsViewModel
         
     private let actionButton: ActionButton?
-    private let headerContent: AnyView?
 
-    /// `headerContent` is shown as the first card.
     public init(mode: SettingsPresentationMode,
                 viewModel: TherapySettingsViewModel,
-                actionButton: ActionButton? = nil,
-                headerContent: AnyView? = nil) {
+                actionButton: ActionButton? = nil) {
         self.mode = mode
         self.viewModel = viewModel
         self.actionButton = actionButton
-        self.headerContent = headerContent
     }
         
     public var body: some View {
@@ -89,9 +85,6 @@ public struct TherapySettingsView: View {
     private var therapySettingsCardStack: CardStack {
         var cards: [Card] = []
 
-        if let headerContent = headerContent {
-            cards.append(Card { headerContent })
-        }
         if mode == .acceptanceFlow {
             if viewModel.prescription != nil {
                 cards.append(prescriptionSection)
