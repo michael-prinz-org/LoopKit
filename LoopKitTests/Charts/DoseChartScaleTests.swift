@@ -51,6 +51,28 @@ class DoseChartScaleTests: XCTestCase {
         XCTAssertEqual(scale.position(basalReduction: 1.3), DoseChartScale.bottom, accuracy: 1e-9)
     }
 
+    func testBottomIsRoundedUpToATenthOfAUnitPerHour() {
+        // -0.85 would not fit the axis column, -0.9 does
+        let scale = DoseChartScale(bolusUnits: [], basalReductions: [0.85], maximumScheduledBasalRate: 0.85)
+
+        XCTAssertEqual(scale.bottomBasalReduction, 0.9, accuracy: 1e-9)
+        XCTAssertEqual(scale.position(basalReduction: 0.85), -0.85 / 0.9, accuracy: 1e-9)
+        XCTAssertEqual(scale.position(basalReduction: 0.9), DoseChartScale.bottom, accuracy: 1e-9)
+    }
+
+    func testBottomOfAWholeTenthIsThatTenth() {
+        let scale = DoseChartScale(bolusUnits: [], basalReductions: [], maximumScheduledBasalRate: 1.4000000001)
+
+        XCTAssertEqual(scale.bottomBasalReduction, 1.4, accuracy: 1e-9)
+    }
+
+    func testBottomIsAtLeastATenthOfAUnitPerHour() {
+        let scale = DoseChartScale(bolusUnits: [], basalReductions: [1e-7], maximumScheduledBasalRate: nil)
+
+        XCTAssertEqual(scale.bottomBasalReduction, 0.1, accuracy: 1e-9)
+        XCTAssertEqual(scale.position(basalReduction: 1e-7), -1e-6, accuracy: 1e-9)
+    }
+
     func testBottomWithoutScheduleOrReductionsIsOneUnitPerHour() {
         let scale = DoseChartScale(bolusUnits: [], basalReductions: [], maximumScheduledBasalRate: nil)
 
