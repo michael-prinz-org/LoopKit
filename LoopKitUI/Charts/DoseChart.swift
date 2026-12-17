@@ -124,7 +124,7 @@ public extension DoseChart {
         scaleFormatter.maximumFractionDigits = 1
         let bottomLabel = scaleFormatter.string(from: NSNumber(value: -points.scale.bottomBasalReduction)) ?? ""
         let topLabel = scaleFormatter.string(from: NSNumber(value: points.scale.topBolusUnits)) ?? ""
-        let zeroLabel = scaleFormatter.string(from: 0) ?? "0"
+        let zeroLabel = scaleFormatter.string(from: NSNumber(value: 0)) ?? "0"
         let yAxisValues: [ChartAxisValue] = [
             ChartAxisValueString(bottomLabel, order: Int(DoseChartScale.bottom), labelSettings: axisLabelSettings),
             ChartAxisValueString(zeroLabel, order: 0, labelSettings: axisLabelSettings),
