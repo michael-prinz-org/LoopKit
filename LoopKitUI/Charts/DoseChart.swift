@@ -20,6 +20,44 @@ fileprivate struct DosePointsCache {
     /// The points a long press snaps to, sorted by date: each bolus, and both ends of each reduced basal bar,
     /// at the place they are drawn and labelled with the dose (U) or the net basal rate (U/hour).
     let highlight: [ChartPoint]
+    /// The scale the points were placed on.
+    let scale: DoseChartScale
+}
+
+/// The insulin delivery chart's two scales on one axis. Above the zero line, boluses in U, from 0 up to 2
+/// (two thirds of the chart); below it, basal reduced from the schedule in U/hour, from 0 down to -1 (one third).
+struct DoseChartScale: Equatable {
+    /// The chart positions of the top and the bottom.
+    static let top: Double = 2
+    static let bottom: Double = -1
+
+    /// The bolus at the top of the chart, in U: the largest bolus shown, rounded up to a whole unit, at least 1 U.
+    let topBolusUnits: Double
+    /// The basal reduction at the bottom of the chart, in U/hour: the highest scheduled basal rate, or the deepest
+    /// reduction shown if that is deeper (a preset can raise the scheduled rate above the schedule's highest).
+    /// 1 U/hour when neither is known.
+    let bottomBasalReduction: Double
+
+    /// - Parameters:
+    ///   - bolusUnits: The boluses shown, in U.
+    ///   - basalReductions: How far each reduced basal shown ran below the schedule, in U/hour (positive).
+    ///   - maximumScheduledBasalRate: The highest rate of the basal schedule, in U/hour.
+    init(bolusUnits: [Double], basalReductions: [Double], maximumScheduledBasalRate: Double?) {
+        // A small tolerance, so a bolus of 3 U stored as 3.0000000001 does not take the scale to 4 U
+        topBolusUnits = max(1, ((bolusUnits.max() ?? 0) - 1e-6).rounded(.up))
+        let deepest = max(maximumScheduledBasalRate ?? 0, basalReductions.max() ?? 0)
+        bottomBasalReduction = deepest > .ulpOfOne ? deepest : 1
+    }
+
+    /// Where a bolus of `units` U is drawn.
+    func position(bolusUnits units: Double) -> Double {
+        Self.top * units / topBolusUnits
+    }
+
+    /// Where a basal reduced by `reduction` U/hour (positive) is drawn.
+    func position(basalReduction reduction: Double) -> Double {
+        Self.bottom * min(reduction, bottomBasalReduction) / bottomBasalReduction
+    }
 }
 
 public class DoseChart: ChartProviding {
@@ -28,6 +66,14 @@ public class DoseChart: ChartProviding {
     }
 
     public var doseEntries: [DoseEntry] {
+        didSet {
+            pointsCache = nil
+        }
+    }
+
+    /// The highest rate of the basal schedule, in U/hour: the bottom of the chart, where basal reduced
+    /// by that much is drawn.
+    public var maximumScheduledBasalRate: Double? {
         didSet {
             pointsCache = nil
         }
@@ -69,12 +115,19 @@ public extension DoseChart {
         
         let points = generateDosePoints(startDate: startDate)
         
-        // Below 0: basal reduced from the schedule, down to -1 when none is delivered.
+        // Above 0 boluses in U, below 0 basal reduced from the schedule in U/hour, each on its own scale,
+        // labelled at the top and the bottom with the value there.
+        let unitString = LoopUnit.internationalUnit.localizedShortUnitString
+        let scaleFormatter = NumberFormatter()
+        scaleFormatter.numberStyle = .decimal
+        scaleFormatter.maximumFractionDigits = 2
+        let bottomLabel = (scaleFormatter.string(from: NSNumber(value: -points.scale.bottomBasalReduction)) ?? "") + " " + unitString + "/h"
+        let topLabel = (scaleFormatter.string(from: NSNumber(value: points.scale.topBolusUnits)) ?? "") + " " + unitString
         let yAxisValues: [ChartAxisValue] = [
-            ChartAxisValue(scalar: -1),
-            ChartAxisValue(scalar: 0),
-            ChartAxisValue(scalar: 1),
-            ChartAxisValue(scalar: 2)
+            ChartAxisValueString(bottomLabel, order: Int(DoseChartScale.bottom), labelSettings: axisLabelSettings),
+            ChartAxisValueString("", order: 0, labelSettings: axisLabelSettings),
+            ChartAxisValueString("", order: 1, labelSettings: axisLabelSettings),
+            ChartAxisValueString(topLabel, order: Int(DoseChartScale.top), labelSettings: axisLabelSettings)
         ]
         
         let yAxisModel = ChartAxisModel(axisValues: yAxisValues, lineColor: colors.axisLine, labelSpaceReservationMode: .fixed(labelsWidthY))
@@ -84,7 +137,7 @@ public extension DoseChart {
         let (xAxisLayer, yAxisLayer, innerFrame) = (coordsSpace.xAxisLayer, coordsSpace.yAxisLayer, coordsSpace.chartInnerFrame)
         
         // Reduced basal bars, hanging from the zero line: as wide as the reduction lasted,
-        // as deep as the share of the scheduled rate not delivered.
+        // as deep as the rate below the schedule in U/hour.
         let basalReductionArea: ChartLayer?
         let basalReductionLine: ChartLayer?
 
@@ -169,12 +222,22 @@ public extension DoseChart {
         var basalReductionFillPoints = [ChartPoint]()
         var highlightPoints = [ChartPoint]()
 
+        // The scale fits the doses shown
+        let shownBolusUnits = doseEntries
+            .filter { $0.type == .bolus && $0.netBasalUnits > 0 && $0.startDate >= startDate }
+            .map(\.netBasalUnits)
+        let shownReductions = doseEntries
+            .filter { $0.endDate > startDate }
+            .compactMap(\.basalReduction)
+        let scale = DoseChartScale(bolusUnits: shownBolusUnits, basalReductions: shownReductions, maximumScheduledBasalRate: maximumScheduledBasalRate)
+
         for entry in doseEntries {
-            if let reduction = entry.basalReductionFraction, entry.endDate > startDate {
+            if let reduction = entry.basalReduction, entry.endDate > startDate {
                 let startX = ChartAxisValueDate(date: max(startDate, entry.startDate), formatter: dateFormatter)
                 let endX = ChartAxisValueDate(date: entry.endDate, formatter: dateFormatter)
                 let zero = ChartAxisValue(scalar: 0)
-                let value = ChartAxisValue(scalar: -reduction)
+                let position = scale.position(basalReduction: reduction)
+                let value = ChartAxisValue(scalar: position)
                 let bar = [
                     ChartPoint(x: startX, y: zero),
                     ChartPoint(x: startX, y: value),
@@ -184,12 +247,12 @@ public extension DoseChart {
                 basalReductionFillPoints += bar
                 basalReductionPoints += bar
 
-                // As the legacy chart did: the rate net of the schedule, negative here
-                let rate = DoseHighlightAxisValue(position: -reduction, value: entry.netBasalUnits / entry.endDate.timeIntervalSince(entry.startDate).hours, unitString: "U/hour", formatter: doseFormatter)
+                // The rate net of the schedule, negative here: the one the bar's depth shows
+                let rate = DoseHighlightAxisValue(position: position, value: -reduction, unitString: "U/hour", formatter: doseFormatter)
                 highlightPoints += [ChartPoint(x: startX, y: rate), ChartPoint(x: endX, y: rate)]
             } else if entry.type == .bolus && entry.netBasalUnits > 0 {
                 let x = ChartAxisValueDate(date: entry.startDate, formatter: dateFormatter)
-                let position = entry.automatic == true ? 0.5 : 1.5
+                let position = scale.position(bolusUnits: entry.netBasalUnits)
                 let point = ChartPoint(x: x, y: ChartAxisValue(scalar: position))
 
                 if entry.automatic == true {
@@ -207,7 +270,7 @@ public extension DoseChart {
         // The highlight finds the nearest point by binary search, so it needs them in date order
         highlightPoints.sort { $0.x.scalar < $1.x.scalar }
 
-        let pointsCache = DosePointsCache(autoBolus: autoBolusPoints, manualBolus: manualBolusPoints, basalReduction: basalReductionPoints, basalReductionFill: basalReductionFillPoints, highlight: highlightPoints)
+        let pointsCache = DosePointsCache(autoBolus: autoBolusPoints, manualBolus: manualBolusPoints, basalReduction: basalReductionPoints, basalReductionFill: basalReductionFillPoints, highlight: highlightPoints, scale: scale)
         self.pointsCache = pointsCache
         return pointsCache
     }
@@ -240,10 +303,10 @@ fileprivate final class DoseHighlightAxisValue: ChartAxisValueDouble {
     }
 }
 
-private extension DoseEntry {
-    /// The share of the scheduled basal rate not delivered, from just above 0 up to 1 (none delivered),
-    /// for a temp basal or suspension below the schedule; nil for any other dose.
-    var basalReductionFraction: Double? {
+extension DoseEntry {
+    /// How far a temp basal or suspension ran below the scheduled basal rate, in U/hour (positive, at most
+    /// the scheduled rate); nil for any other dose, and for one at or above the schedule.
+    var basalReduction: Double? {
         guard type == .tempBasal || type == .suspend,
               endDate > startDate,
               let scheduled = scheduledBasalRate?.doubleValue(for: DoseEntry.unitsPerHour),
@@ -251,10 +314,10 @@ private extension DoseEntry {
         else {
             return nil
         }
-        let reduction = -netBasalUnitsPerHour / scheduled
+        let reduction = -netBasalUnitsPerHour
         guard reduction > .ulpOfOne else {
             return nil
         }
-        return min(reduction, 1)
+        return min(reduction, scheduled)
     }
 }
