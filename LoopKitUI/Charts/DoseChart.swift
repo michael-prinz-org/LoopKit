@@ -13,6 +13,8 @@ import UIKit
 fileprivate struct DosePointsCache {
     let autoBolus: [ChartPoint]
     let manualBolus: [ChartPoint]
+    /// Lost insulin: a negative bolus, drawn as high as a bolus of the same size, in its own colour
+    let lostInsulin: [ChartPoint]
     /// The outline of the reduced basal bars, along the zero line between them.
     let basalReduction: [ChartPoint]
     /// The reduced basal bars to fill, each one closed at the zero line.
@@ -180,6 +182,15 @@ public extension DoseChart {
             autoBolusLayer = nil
         }
 
+        // Lost insulin points
+        let lostInsulinLayer: ChartPointsScatterCirclesLayer<ChartPoint>?
+
+        if points.lostInsulin.count > 0 {
+            lostInsulinLayer = ChartPointsScatterBorderedCirclesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: points.lostInsulin, displayDelay: 0, itemSize: CGSize(width: autoBolusPointSize, height: autoBolusPointSize), itemFillColor: .systemOrange, itemBorderColor: colors.background)
+        } else {
+            lostInsulinLayer = nil
+        }
+
         // Grid lines
         let gridLayer = ChartGuideLinesForValuesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, settings: guideLinesLayerSettings, axisValuesX: Array(xAxisValues.dropFirst().dropLast()), axisValuesY: yAxisValues)
 
@@ -205,7 +216,8 @@ public extension DoseChart {
             basalReductionArea,
             basalReductionLine,
             manualBolusLayer,
-            autoBolusLayer
+            autoBolusLayer,
+            lostInsulinLayer
         ]
 
         return Chart(frame: frame, innerFrame: innerFrame, settings: chartSettings, layers: layers.compactMap { $0 })
@@ -221,14 +233,15 @@ public extension DoseChart {
 
         var autoBolusPoints = [ChartPoint]()
         var manualBolusPoints = [ChartPoint]()
+        var lostInsulinPoints = [ChartPoint]()
         var basalReductionPoints = [ChartPoint]()
         var basalReductionFillPoints = [ChartPoint]()
         var highlightPoints = [ChartPoint]()
 
         // The scale fits the doses shown
         let shownBolusUnits = doseEntries
-            .filter { $0.type == .bolus && $0.netBasalUnits > 0 && $0.startDate >= startDate }
-            .map(\.netBasalUnits)
+            .filter { $0.type == .bolus && $0.netBasalUnits != 0 && $0.startDate >= startDate }
+            .map { abs($0.netBasalUnits) }
         let shownReductions = doseEntries
             .filter { $0.endDate > startDate }
             .compactMap(\.basalReduction)
@@ -267,13 +280,21 @@ public extension DoseChart {
                 // The units delivered (or programmed, while delivery is unknown)
                 let units = DoseHighlightAxisValue(position: position, value: entry.netBasalUnits, unitString: "U", formatter: doseFormatter)
                 highlightPoints.append(ChartPoint(x: x, y: units))
+            } else if entry.type == .bolus && entry.netBasalUnits < 0 {
+                let x = ChartAxisValueDate(date: entry.startDate, formatter: dateFormatter)
+                let position = scale.position(bolusUnits: -entry.netBasalUnits)
+                lostInsulinPoints.append(ChartPoint(x: x, y: ChartAxisValue(scalar: position)))
+
+                // The units lost, negative
+                let units = DoseHighlightAxisValue(position: position, value: entry.netBasalUnits, unitString: "U", formatter: doseFormatter)
+                highlightPoints.append(ChartPoint(x: x, y: units))
             }
         }
 
         // The highlight finds the nearest point by binary search, so it needs them in date order
         highlightPoints.sort { $0.x.scalar < $1.x.scalar }
 
-        let pointsCache = DosePointsCache(autoBolus: autoBolusPoints, manualBolus: manualBolusPoints, basalReduction: basalReductionPoints, basalReductionFill: basalReductionFillPoints, highlight: highlightPoints, scale: scale)
+        let pointsCache = DosePointsCache(autoBolus: autoBolusPoints, manualBolus: manualBolusPoints, lostInsulin: lostInsulinPoints, basalReduction: basalReductionPoints, basalReductionFill: basalReductionFillPoints, highlight: highlightPoints, scale: scale)
         self.pointsCache = pointsCache
         return pointsCache
     }
