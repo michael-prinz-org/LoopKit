@@ -186,7 +186,7 @@ public extension DoseChart {
         let lostInsulinLayer: ChartPointsScatterCirclesLayer<ChartPoint>?
 
         if points.lostInsulin.count > 0 {
-            lostInsulinLayer = ChartPointsScatterBorderedCirclesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: points.lostInsulin, displayDelay: 0, itemSize: CGSize(width: autoBolusPointSize, height: autoBolusPointSize), itemFillColor: .systemOrange, itemBorderColor: colors.background)
+            lostInsulinLayer = ChartPointsScatterBorderedCirclesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: points.lostInsulin, displayDelay: 0, itemSize: CGSize(width: autoBolusPointSize, height: autoBolusPointSize), itemFillColor: colors.lostInsulinTint, itemBorderColor: colors.background)
         } else {
             lostInsulinLayer = nil
         }

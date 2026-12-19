@@ -17,10 +17,13 @@ public struct ChartColorPalette {
     public let glucoseTint: UIColor
     public let insulinTint: UIColor
     public let carbTint: UIColor
+    /// Insulin that was delivered but never arrived. Must differ from `insulinTint`: both are drawn as
+    /// points of the same size in the dose chart, so the same color makes the two indistinguishable.
+    public let lostInsulinTint: UIColor
     /// The chart's surface color, used to cover axis labels while scrubbing.
     public let background: UIColor
 
-    public init(axisLine: UIColor, axisLabel: UIColor, grid: UIColor, presetTint: UIColor, glucoseTint: UIColor, insulinTint: UIColor, carbTint: UIColor, background: UIColor = .systemBackground) {
+    public init(axisLine: UIColor, axisLabel: UIColor, grid: UIColor, presetTint: UIColor, glucoseTint: UIColor, insulinTint: UIColor, carbTint: UIColor, lostInsulinTint: UIColor = .systemOrange, background: UIColor = .systemBackground) {
         self.axisLine = axisLine
         self.axisLabel = axisLabel
         self.grid = grid
@@ -28,6 +31,7 @@ public struct ChartColorPalette {
         self.glucoseTint = glucoseTint
         self.insulinTint = insulinTint
         self.carbTint = carbTint
+        self.lostInsulinTint = lostInsulinTint
         self.background = background
     }
 }
