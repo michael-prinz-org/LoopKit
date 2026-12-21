@@ -182,11 +182,12 @@ public extension DoseChart {
             autoBolusLayer = nil
         }
 
-        // Lost insulin points
+        // Lost insulin points: smaller than the auto bolus points, so they mark the loss without hiding the doses.
+        let lostInsulinPointSize: Double = 8
         let lostInsulinLayer: ChartPointsScatterCirclesLayer<ChartPoint>?
 
         if points.lostInsulin.count > 0 {
-            lostInsulinLayer = ChartPointsScatterBorderedCirclesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: points.lostInsulin, displayDelay: 0, itemSize: CGSize(width: autoBolusPointSize, height: autoBolusPointSize), itemFillColor: colors.lostInsulinTint, itemBorderColor: colors.background)
+            lostInsulinLayer = ChartPointsScatterBorderedCirclesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: points.lostInsulin, displayDelay: 0, itemSize: CGSize(width: lostInsulinPointSize, height: lostInsulinPointSize), itemFillColor: colors.lostInsulinTint, itemBorderColor: colors.background)
         } else {
             lostInsulinLayer = nil
         }
