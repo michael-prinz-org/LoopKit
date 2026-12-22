@@ -18,7 +18,7 @@ public struct ChartColorPalette {
     public let insulinTint: UIColor
     public let carbTint: UIColor
     /// Insulin that was delivered but never arrived. Must differ from `insulinTint`: both are drawn as
-    /// points of the same size in the dose chart, so the same color makes the two indistinguishable.
+    /// points in the dose chart that differ only in size, so the same color makes the two hard to tell apart.
     /// Defaults to system red, as Loop's own palette uses; the default `insulinTint` is orange.
     public let lostInsulinTint: UIColor
     /// The chart's surface color, used to cover axis labels while scrubbing.
