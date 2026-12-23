@@ -182,8 +182,8 @@ public extension DoseChart {
             autoBolusLayer = nil
         }
 
-        // Lost insulin points: smaller than the auto bolus points, so they mark the loss without hiding the doses.
-        let lostInsulinPointSize: Double = 8
+        // Lost insulin points: as large as the auto bolus points. The app passes one per leak, not one per dose.
+        let lostInsulinPointSize: Double = 12
         let lostInsulinLayer: ChartPointsScatterCirclesLayer<ChartPoint>?
 
         if points.lostInsulin.count > 0 {
