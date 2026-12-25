@@ -463,11 +463,33 @@
     "%1$@ does not pass the checks for activation, so you will not be able to switch back to it until its settings are edited to fit." : {
       "comment" : "Activate profile confirmation when the active profile fails the activation checks (1: active profile name)"
     },
+    "%1$@ falling" : {
+      "comment" : "Effect of a bolus past its strongest (1: current share of the strongest effect, in percent)",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ fallend"
+          }
+        }
+      }
+    },
     "%1$@ is used by %2$d scheduled switches, which will be removed." : {
       "comment" : "Delete profile confirmation: scheduled switches removed (1: profile name, 2: number of scheduled switches)"
     },
     "%1$@ is used by 1 scheduled switch, which will be removed." : {
       "comment" : "Delete profile confirmation: one scheduled switch removed (1: profile name)"
+    },
+    "%1$@ rising" : {
+      "comment" : "Effect of a bolus on its way to its strongest (1: current share of the strongest effect, in percent)",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ steigend"
+          }
+        }
+      }
     },
     "%1$@ starts again every %2$@ after a manual switch." : {
       "comment" : "Footer of the scheduled switches with one start that is not paused (1: profile name, 2: weekday and time)"
@@ -35713,6 +35735,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "餐前目标范围 应该是你希望 %1$@ 在你吃第一口饭时，血糖能达到的数值（或数值范围）。当你启用“餐前预设”按钮时，该范围将生效。"
+          }
+        }
+      }
+    },
+    "worn off" : {
+      "comment" : "Describes a bolus that no longer has an effect",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ausgewirkt"
           }
         }
       }

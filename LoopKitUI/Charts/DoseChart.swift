@@ -13,12 +13,15 @@ import UIKit
 fileprivate struct DosePointsCache {
     let autoBolus: [ChartPoint]
     let manualBolus: [ChartPoint]
+    /// The colors of the points above, in the same order.
+    let autoBolusColors: [UIColor]
+    let manualBolusColors: [UIColor]
     /// The outline of the reduced basal bars, along the zero line between them.
     let basalReduction: [ChartPoint]
     /// The reduced basal bars to fill, each one closed at the zero line.
     let basalReductionFill: [ChartPoint]
     /// The points a long press snaps to, sorted by date: each bolus, and both ends of each reduced basal bar,
-    /// at the place they are drawn and labelled with the dose (U) or the net basal rate (U/h).
+    /// at the place they are drawn and labelled with the dose (U) and how strongly it acts, or the net basal rate (U/h).
     let highlight: [ChartPoint]
     /// The scale the points were placed on.
     let scale: DoseChartScale
@@ -61,7 +64,11 @@ struct DoseChartScale: Equatable {
     }
 }
 
+/// Boluses in U, each colored by how strongly it acts at `activityDate`, and the basal reduced from the schedule.
+/// Only the boluses carry color: the reduced basal and the now line are neutral.
 public class DoseChart: ChartProviding {
+    private static let basalReductionColor = UIColor(red: 0x82 / 255, green: 0x96 / 255, blue: 0xAA / 255, alpha: 1)
+
     public init() {
         doseEntries = []
     }
@@ -75,6 +82,21 @@ public class DoseChart: ChartProviding {
     /// The highest rate of the basal schedule, in U/hour: the bottom of the chart, where basal reduced
     /// by that much is drawn.
     public var maximumScheduledBasalRate: Double? {
+        didSet {
+            pointsCache = nil
+        }
+    }
+
+    /// How each insulin type acts over time; nil is the type of doses without one. A bolus of a type that is
+    /// missing here is drawn in the insulin color.
+    public var activityCurves: [InsulinType?: InsulinActivityCurve] = [:] {
+        didSet {
+            pointsCache = nil
+        }
+    }
+
+    /// The time the boluses' effect is shown for: now, as of the last update.
+    public var activityDate = Date() {
         didSet {
             pointsCache = nil
         }
@@ -114,7 +136,7 @@ public extension DoseChart {
         
         let startDate = ChartAxisValueDate.dateFromScalar(xAxisValues.first!.scalar)
         
-        let points = generateDosePoints(startDate: startDate)
+        let points = generateDosePoints(startDate: startDate, insulinColor: colors.insulinTint)
         
         // Above 0 boluses in U, below 0 basal reduced from the schedule in U/hour, each on its own scale.
         // The axis reads the value at the top, 0 and the (negative) value at the bottom, numbers only: the
@@ -154,11 +176,11 @@ public extension DoseChart {
                 yAxis: yAxisLayer.axis,
                 fills: [ChartPointsFill(
                     chartPoints: points.basalReductionFill,
-                    fillColor: colors.insulinTint.withAlphaComponent(0.5),
+                    fillColor: Self.basalReductionColor.withAlphaComponent(0.5),
                     createContainerPoints: false
                 )]
             )
-            let lineModel = ChartLineModel(chartPoints: points.basalReduction, lineColor: colors.insulinTint, lineWidth: 2, animDuration: 0, animDelay: 0)
+            let lineModel = ChartLineModel(chartPoints: points.basalReduction, lineColor: Self.basalReductionColor, lineWidth: 2, animDuration: 0, animDelay: 0)
             basalReductionLine = ChartPointsLineLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, lineModels: [lineModel])
         } else {
             basalReductionArea = nil
@@ -166,19 +188,19 @@ public extension DoseChart {
         }
 
         // Manual bolus points
-        let manualBolusLayer: ManualBolusDoseChartLayer<ChartPoint>?
+        let manualBolusLayer: BolusMarkerLayer?
         
         if points.manualBolus.count > 0 {
-            manualBolusLayer = ManualBolusDoseChartLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: points.manualBolus, displayDelay: 0, itemSize: CGSize(width: manualBolusPointSize, height: manualBolusPointSize))
+            manualBolusLayer = BolusMarkerLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: points.manualBolus, colors: points.manualBolusColors, shape: .arrows, itemSize: CGSize(width: manualBolusPointSize, height: manualBolusPointSize))
         } else {
             manualBolusLayer = nil
         }
 
         // Auto bolus points
-        let autoBolusLayer: ChartPointsScatterCirclesLayer<ChartPoint>?
+        let autoBolusLayer: BolusMarkerLayer?
         
         if points.autoBolus.count > 0 {
-            autoBolusLayer = ChartPointsScatterBorderedCirclesLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: points.autoBolus, displayDelay: 0, itemSize: CGSize(width: autoBolusPointSize, height: autoBolusPointSize), itemFillColor: colors.insulinTint)
+            autoBolusLayer = BolusMarkerLayer(xAxis: xAxisLayer.axis, yAxis: yAxisLayer.axis, chartPoints: points.autoBolus, colors: points.autoBolusColors, shape: .circle, itemSize: CGSize(width: autoBolusPointSize, height: autoBolusPointSize))
         } else {
             autoBolusLayer = nil
         }
@@ -202,7 +224,7 @@ public extension DoseChart {
 
         let layers: [ChartLayer?] = [
             gridLayer,
-            nowLineLayer(xAxisLayer: xAxisLayer, yAxisLayer: yAxisLayer, color: colors.insulinTint),
+            nowLineLayer(xAxisLayer: xAxisLayer, yAxisLayer: yAxisLayer, color: colors.axisLabel),
             yAxisLayer,
             doseChartCache?.highlightLayer,
             basalReductionArea,
@@ -214,7 +236,7 @@ public extension DoseChart {
         return Chart(frame: frame, innerFrame: innerFrame, settings: chartSettings, layers: layers.compactMap { $0 })
     }
     
-    private func generateDosePoints(startDate: Date) -> DosePointsCache {
+    private func generateDosePoints(startDate: Date, insulinColor: UIColor) -> DosePointsCache {
         guard pointsCache == nil else {
             return pointsCache!
         }
@@ -224,6 +246,8 @@ public extension DoseChart {
 
         var autoBolusPoints = [ChartPoint]()
         var manualBolusPoints = [ChartPoint]()
+        var autoBolusColors = [UIColor]()
+        var manualBolusColors = [UIColor]()
         var basalReductionPoints = [ChartPoint]()
         var basalReductionFillPoints = [ChartPoint]()
         var highlightPoints = [ChartPoint]()
@@ -261,14 +285,19 @@ public extension DoseChart {
                 let position = scale.position(bolusUnits: entry.netBasalUnits)
                 let point = ChartPoint(x: x, y: ChartAxisValue(scalar: position))
 
+                let phase = activityCurves[entry.insulinType]?.phase(at: activityDate.timeIntervalSince(entry.startDate))
+                let color = phase?.color ?? insulinColor
+
                 if entry.automatic == true {
                     autoBolusPoints.append(point)
+                    autoBolusColors.append(color)
                 } else {
                     manualBolusPoints.append(point)
+                    manualBolusColors.append(color)
                 }
 
-                // The units delivered (or programmed, while delivery is unknown)
-                let units = DoseHighlightAxisValue(position: position, value: entry.netBasalUnits, unitString: "U", formatter: doseFormatter)
+                // The units delivered (or programmed, while delivery is unknown), and how strongly they act now
+                let units = DoseHighlightAxisValue(position: position, value: entry.netBasalUnits, unitString: "U", formatter: doseFormatter, detail: phase?.localizedDescription)
                 highlightPoints.append(ChartPoint(x: x, y: units))
             }
         }
@@ -276,21 +305,23 @@ public extension DoseChart {
         // The highlight finds the nearest point by binary search, so it needs them in date order
         highlightPoints.sort { $0.x.scalar < $1.x.scalar }
 
-        let pointsCache = DosePointsCache(autoBolus: autoBolusPoints, manualBolus: manualBolusPoints, basalReduction: basalReductionPoints, basalReductionFill: basalReductionFillPoints, highlight: highlightPoints, scale: scale)
+        let pointsCache = DosePointsCache(autoBolus: autoBolusPoints, manualBolus: manualBolusPoints, autoBolusColors: autoBolusColors, manualBolusColors: manualBolusColors, basalReduction: basalReductionPoints, basalReductionFill: basalReductionFillPoints, highlight: highlightPoints, scale: scale)
         self.pointsCache = pointsCache
         return pointsCache
     }
 }
 
 /// A y value for the long-press highlight: it sits where the dose is drawn (`position`, on the chart's own scale),
-/// and its label reads the dose itself (`value` with its unit).
+/// and its label reads the dose itself (`value` with its unit), followed by `detail`.
 fileprivate final class DoseHighlightAxisValue: ChartAxisValueDouble {
     let value: Double
     let unitString: String?
+    let detail: String?
 
-    init(position: Double, value: Double, unitString: String?, formatter: NumberFormatter) {
+    init(position: Double, value: Double, unitString: String?, formatter: NumberFormatter, detail: String? = nil) {
         self.value = value
         self.unitString = unitString
+        self.detail = detail
         super.init(position, formatter: formatter)
     }
 
@@ -306,6 +337,13 @@ fileprivate final class DoseHighlightAxisValue: ChartAxisValueDouble {
             return number
         }
         return number + " " + unitString
+    }
+}
+
+extension ChartPoint {
+    /// Text the long-press highlight shows after the value and its unit.
+    var highlightDetail: String? {
+        (y as? DoseHighlightAxisValue)?.detail
     }
 }
 

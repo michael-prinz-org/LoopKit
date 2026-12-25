@@ -564,6 +564,9 @@
 		D1A0C0000000000000000001 /* ChartsManagerXAxisDatesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A0C0000000000000000002 /* ChartsManagerXAxisDatesTests.swift */; };
 		A9D3FF192A6C2C85000C891D /* PredictedGlucoseChartTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9D3FF182A6C2C85000C891D /* PredictedGlucoseChartTests.swift */; };
 		D05E0C3B2F1B4A0000D05E01 /* DoseChartScaleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D05E0C3A2F1B4A0000D05E01 /* DoseChartScaleTests.swift */; };
+		D05E0C412F1B4A0000D05E01 /* InsulinActivityCurveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D05E0C402F1B4A0000D05E01 /* InsulinActivityCurveTests.swift */; };
+		D05E0C3F2F1B4A0000D05E01 /* BolusMarkerLayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D05E0C3E2F1B4A0000D05E01 /* BolusMarkerLayer.swift */; };
+		D05E0C3D2F1B4A0000D05E01 /* InsulinActivityCurve.swift in Sources */ = {isa = PBXBuildFile; fileRef = D05E0C3C2F1B4A0000D05E01 /* InsulinActivityCurve.swift */; };
 		A9D3FF1B2A6C2CA9000C891D /* ChartAxisValuesStaticGeneratorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9D3FF1A2A6C2CA9000C891D /* ChartAxisValuesStaticGeneratorTests.swift */; };
 		A9D3FF1D2A6C307E000C891D /* SwiftCharts in Frameworks */ = {isa = PBXBuildFile; productRef = A9D3FF1C2A6C307E000C891D /* SwiftCharts */; };
 		A9D3FF1F2A6C307E000C891D /* SwiftCharts in Embed Frameworks */ = {isa = PBXBuildFile; productRef = A9D3FF1C2A6C307E000C891D /* SwiftCharts */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
@@ -1617,6 +1620,9 @@
 		D1A0C0000000000000000002 /* ChartsManagerXAxisDatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChartsManagerXAxisDatesTests.swift; sourceTree = "<group>"; };
 		A9D3FF182A6C2C85000C891D /* PredictedGlucoseChartTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PredictedGlucoseChartTests.swift; sourceTree = "<group>"; };
 		D05E0C3A2F1B4A0000D05E01 /* DoseChartScaleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoseChartScaleTests.swift; sourceTree = "<group>"; };
+		D05E0C402F1B4A0000D05E01 /* InsulinActivityCurveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsulinActivityCurveTests.swift; sourceTree = "<group>"; };
+		D05E0C3E2F1B4A0000D05E01 /* BolusMarkerLayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BolusMarkerLayer.swift; sourceTree = "<group>"; };
+		D05E0C3C2F1B4A0000D05E01 /* InsulinActivityCurve.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsulinActivityCurve.swift; sourceTree = "<group>"; };
 		A9D3FF1A2A6C2CA9000C891D /* ChartAxisValuesStaticGeneratorTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = ChartAxisValuesStaticGeneratorTests.swift; sourceTree = "<group>"; };
 		A9DCF2C925B0F38000C89088 /* LoopUIColorPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopUIColorPalette.swift; sourceTree = "<group>"; };
 		A9DF02C224F6EEE400B7C988 /* DeviceLogEntryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceLogEntryTests.swift; sourceTree = "<group>"; };
@@ -2271,6 +2277,7 @@
 				84EE97802D71293E00D5E941 /* GlucoseHistoryLayer.swift */,
 				84EE97B02D7A42DB00D5E941 /* ChartPointsScatterBorderedCirclesLayer.swift */,
 				84EE97B22D7A59AE00D5E941 /* ManualBolusDoseChartLayer.swift */,
+				D05E0C3E2F1B4A0000D05E01 /* BolusMarkerLayer.swift */,
 				15ABBB61554CA19FAA58E419 /* ActionArea.swift */,
 			);
 			path = Views;
@@ -2941,6 +2948,7 @@
 				D1A0C0000000000000000002 /* ChartsManagerXAxisDatesTests.swift */,
 				A9D3FF182A6C2C85000C891D /* PredictedGlucoseChartTests.swift */,
 				D05E0C3A2F1B4A0000D05E01 /* DoseChartScaleTests.swift */,
+				D05E0C402F1B4A0000D05E01 /* InsulinActivityCurveTests.swift */,
 			);
 			path = Charts;
 			sourceTree = "<group>";
@@ -3198,6 +3206,7 @@
 				A9D3FEFA2A6C1943000C891D /* ChartConstants.swift */,
 				A9D3FEFC2A6C1943000C891D /* COBChart.swift */,
 				A9D3FEF92A6C1942000C891D /* DoseChart.swift */,
+				D05E0C3C2F1B4A0000D05E01 /* InsulinActivityCurve.swift */,
 				84EE97B42D7FAD3A00D5E941 /* LegacyDoseChart.swift */,
 				14C970732C5A925500E8A01B /* GlucoseCarbChart.swift */,
 				E9086B4424B53CC50062F5C8 /* GlucoseChart.swift */,
@@ -3916,6 +3925,7 @@
 				89CAB36D24C9EC98009EE3CE /* Keyboard.swift in Sources */,
 				89186C0724BF7FC70003D0F3 /* Guardrail+UI.swift in Sources */,
 				84EE97B32D7A59AE00D5E941 /* ManualBolusDoseChartLayer.swift in Sources */,
+				D05E0C3F2F1B4A0000D05E01 /* BolusMarkerLayer.swift in Sources */,
 				43FB60E520DCBA02002B996B /* SetupTableViewController.swift in Sources */,
 				43BA7180201EE7090058961E /* SingleValueScheduleTableViewController.swift in Sources */,
 				E9DFB92C24E634E800468917 /* ExpandablePicker.swift in Sources */,
@@ -3943,6 +3953,7 @@
 				898E6E722241EDC10019E459 /* DateAndDurationTableViewController.swift in Sources */,
 				B455F48125FF9A8B000ED456 /* InsulinSensitivityScheduleEditorViewModel.swift in Sources */,
 				A9D3FEFF2A6C1944000C891D /* DoseChart.swift in Sources */,
+				D05E0C3D2F1B4A0000D05E01 /* InsulinActivityCurve.swift in Sources */,
 				43BA716D201E49220058961E /* DatePickerTableViewCell.swift in Sources */,
 				842E403C2F22E11E000CCCE0 /* DurationPickerView.swift in Sources */,
 				A9D3FF022A6C1944000C891D /* COBChart.swift in Sources */,
@@ -4342,6 +4353,7 @@
 				B455F4DF2600E0A8000ED456 /* GlucoseRangeTests.swift in Sources */,
 				A9D3FF192A6C2C85000C891D /* PredictedGlucoseChartTests.swift in Sources */,
 				D05E0C3B2F1B4A0000D05E01 /* DoseChartScaleTests.swift in Sources */,
+				D05E0C412F1B4A0000D05E01 /* InsulinActivityCurveTests.swift in Sources */,
 				D1A0C0000000000000000001 /* ChartsManagerXAxisDatesTests.swift in Sources */,
 				1D70C40D26F01D9F00C62570 /* VersionCheckServiceTests.swift in Sources */,
 				434113B520F2BDB500D05747 /* CachedInsulinDeliveryObjectTests.swift in Sources */,

@@ -89,6 +89,9 @@ final class ChartPointsTouchHighlightLayerViewCache {
                         text.append(NSAttributedString(string: "\u{00a0}", attributes: [.font: strongSelf.unitFont]))
                         text.append(NSAttributedString(string: unitString, attributes: [.font: strongSelf.unitFont, .foregroundColor: highlightColor]))
                     }
+                    if let detail = chartPoint.highlightDetail {
+                        text.append(NSAttributedString(string: ", " + detail, attributes: [.font: strongSelf.unitFont, .foregroundColor: highlightColor]))
+                    }
                 }
                 if let timeText = chartPoint.x.labels.first?.text {
                     if text.length > 0 {
